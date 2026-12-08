@@ -13,7 +13,7 @@ const NAV_ITEMS = [
 const MOBILE_QUERY = "(max-width: 768px)";
 
 export default function Layout() {
-  const { user, logout, isUserManager, hasFeature } = useAuth();
+  const { user, logout, isUserManager, canSeePnl, hasFeature } = useAuth();
   const navigate = useNavigate();
   const [isMobile, setIsMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
@@ -49,9 +49,11 @@ export default function Layout() {
   }
 
   const visibleNav = NAV_ITEMS.filter((it) => !it.feature || hasFeature(it.feature));
-  const items = isUserManager
-    ? [...visibleNav, { to: "/users", label: "Users & Access", icon: "🛡️" }]
-    : visibleNav;
+  const items = [
+    ...visibleNav,
+    ...(canSeePnl ? [{ to: "/pnl", label: "Profit & Loss", icon: "💰" }] : []),
+    ...(isUserManager ? [{ to: "/users", label: "Users & Access", icon: "🛡️" }] : []),
+  ];
 
   const sidebarStyle = isMobile
     ? {

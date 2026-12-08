@@ -9,6 +9,7 @@ import Tasks from "./pages/Tasks";
 import TaskDetail from "./pages/TaskDetail";
 import Reports from "./pages/Reports";
 import Performance from "./pages/Performance";
+import ProfitLoss from "./pages/ProfitLoss";
 import Profile from "./pages/Profile";
 import Users from "./pages/Users";
 import { Loader } from "./components/UI";
@@ -38,6 +39,13 @@ function firstAllowedPath(hasFeature) {
   if (!hasFeature) return "/profile";
   const hit = FEATURE_PATHS.find(([f]) => hasFeature(f));
   return hit ? hit[1] : "/profile";
+}
+
+function PnlRoute({ children }) {
+  const { canSeePnl, loading } = useAuth();
+  if (loading) return <div className="center-page"><Loader /></div>;
+  if (!canSeePnl) return <Navigate to={firstAllowedPath()} replace />;
+  return children;
 }
 
 function FeatureRoute({ feature, children }) {
@@ -71,6 +79,14 @@ function AppRoutes() {
         <Route path="/tasks/:id" element={<FeatureRoute feature="tasks"><TaskDetail /></FeatureRoute>} />
         <Route path="/reports" element={<FeatureRoute feature="reports"><Reports /></FeatureRoute>} />
         <Route path="/performance" element={<FeatureRoute feature="performance"><Performance /></FeatureRoute>} />
+        <Route
+          path="/pnl"
+          element={
+            <PnlRoute>
+              <ProfitLoss />
+            </PnlRoute>
+          }
+        />
         <Route path="/profile" element={<Profile />} />
         <Route
           path="/users"

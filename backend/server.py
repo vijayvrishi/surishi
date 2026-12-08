@@ -925,8 +925,9 @@ async def admin_clear_data(admin: dict = Depends(require_user_manager)):
     perf_deleted = {}
     for key, coll in PERF_COLLECTIONS.items():
         perf_deleted[key] = (await db[coll].delete_many({})).deleted_count
+    pnl_deleted = (await db.pnl_entries.delete_many({})).deleted_count
     await db.app_meta.delete_one({"key": "seed_task_sheet"})
-    return {"tasks_deleted": tasks_deleted, "performance_deleted": perf_deleted}
+    return {"tasks_deleted": tasks_deleted, "performance_deleted": perf_deleted, "pnl_deleted": pnl_deleted}
 
 
 # ------------------- Task routes -------------------
@@ -1786,6 +1787,276 @@ async def compute_brand_growth() -> dict:
 @api_router.get("/performance/growth")
 async def performance_growth(user: dict = Depends(require_feature("performance"))):
     return await compute_brand_growth()
+
+
+# ------------------- Profit & Loss -------------------
+# Monthly P&L per HQ, rolled up to BM/ABM team, state, AGM zone and company.
+# Income is the month's collection; expenditure is CTC (salary) + expenses +
+# COGS, where COGS is a flat 40% of sales. The chairman sees every figure and
+# the company total; these roles see only the profit/loss amount per HQ, team,
+# state and zone. Nobody else sees P&L at all.
+COGS_RATE = 0.40
+PNL_LIMITED_ROLES = {"ceo", "general_manager", "marketing_head"}
+PNL_LIMITED_FIELDS = ("name", "hq_count", "profit", "team", "state", "zone")
+PNL_LEVELS = ["hq", "team", "state", "zone"]
+PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone"}
+PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
+# Columns that are results, not inputs — the app computes these itself
+PNL_IGNORED_WORDS = ("target", "cogs", "profit", "loss", "margin", "expenditure", "%", "achievement")
+PNL_TEMPLATE_HEADERS = ["Month", "HQ", "BM/ABM", "State", "AGM Zone", "CTC", "Expenses", "Sales", "Collection"]
+
+
+def pnl_field(header) -> Optional[str]:
+    """Map a P&L sheet column header to its field, e.g. "CTC (Salary)" -> ctc,
+    "BM / ABM Name" -> team, "AGM Zone" -> zone."""
+    if header is None:
+        return None
+    s = re.sub(r"\(.*?\)", " ", norm_header(header))
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return None
+    if s in ("month", "period", "month year"):
+        return "month"
+    if any(w in s for w in PNL_IGNORED_WORDS):
+        return None
+    if "collect" in s:
+        return "collection"
+    if "ctc" in s or "salary" in s or "salaries" in s:
+        return "ctc"
+    if "expens" in s:
+        return "expenses"
+    if "sale" in s:
+        return "sales"
+    if "state" in s:
+        return "state"
+    if "zone" in s or re.fullmatch(r"agm( name)?", s):
+        return "zone"
+    if re.search(r"\b(a?bm|team|business manager|area manager)\b", s):
+        return "team"
+    if s.startswith("hq") or "h.q" in s or "headquarter" in s or s == "territory":
+        return "hq"
+    return None
+
+
+def pnl_row_month(value, default: Optional[str]) -> Optional[str]:
+    """Month of a row from its Month cell (a date, "2026-09", "Sep 2026",
+    "Sep-26"), falling back to the sheet's month."""
+    if isinstance(value, (datetime, date)):
+        return f"{value.year}-{value.month:02d}"
+    text = clean_str(value)
+    if not text:
+        return default
+    m = re.search(r"(20\d{2})[-/.](\d{1,2})\b", text)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return f"{m.group(1)}-{int(m.group(2)):02d}"
+    return parse_sheet_month(text) or default
+
+
+def parse_pnl_sheet(ws, default_month: Optional[str]):
+    """Rows of one P&L sheet -> (entries, skipped). The header row is the first
+    row (within 15) that has an HQ column and at least one amount column.
+    Several rows for the same HQ and month (e.g. one per employee) are added up."""
+    rows = list(ws.iter_rows(values_only=True))
+    header_idx, col_map = None, {}
+    for i, row in enumerate(rows[:15]):
+        cmap = {}
+        for idx, h in enumerate(row or ()):
+            f = pnl_field(h)
+            if f and f not in cmap:
+                cmap[f] = idx
+        if "hq" in cmap and any(a in cmap for a in PNL_AMOUNTS):
+            header_idx, col_map = i, cmap
+            break
+    if header_idx is None:
+        return [], []
+
+    entries, skipped = {}, []
+    for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+        def g(field):
+            idx = col_map.get(field)
+            return row[idx] if idx is not None and idx < len(row) else None
+
+        hq = clean_str(g("hq"))
+        if not hq:
+            continue
+        if re.match(r"(grand )?total\b|sub ?total\b", hq.lower()):
+            continue  # subtotal rows are recomputed by the app
+        month = pnl_row_month(g("month"), default_month)
+        if not month:
+            skipped.append({"row": offset, "reason": "No month (add a Month column or name the sheet by month)"})
+            continue
+        amounts = {a: to_float(g(a)) for a in PNL_AMOUNTS}
+        if all(v is None for v in amounts.values()):
+            continue
+        key = (month, hq.lower())
+        e = entries.get(key)
+        if e is None:
+            e = entries[key] = {"id": str(uuid.uuid4()), "month": month, "hq": hq,
+                                "team": None, "state": None, "zone": None,
+                                "ctc": None, "expenses": None, "sales": None, "collection": None}
+        for f in ("team", "state", "zone"):
+            e[f] = e[f] or clean_str(g(f))
+        for a, v in amounts.items():
+            if v is not None:
+                e[a] = (e[a] or 0.0) + v
+    return list(entries.values()), skipped
+
+
+def pnl_figures(ctc: float, expenses: float, sales: float, collection: float) -> dict:
+    cogs = sales * COGS_RATE
+    expenditure = ctc + expenses + cogs
+    profit = collection - expenditure
+    return {
+        "ctc": round(ctc, 2), "expenses": round(expenses, 2), "sales": round(sales, 2),
+        "cogs": round(cogs, 2), "expenditure": round(expenditure, 2),
+        "collection": round(collection, 2), "profit": round(profit, 2),
+        "margin_pct": round(profit / collection * 100, 1) if collection else None,
+    }
+
+
+def pnl_rollup(entries: List[dict], key: Optional[str]) -> List[dict]:
+    """Sum entries by `key` (None = whole company) and work out each group's P&L.
+    Entries with a blank team/state/zone fall under "Unassigned"."""
+    groups = {}
+    for e in entries:
+        name = (e.get(key) or "Unassigned") if key else "Company"
+        g = groups.setdefault(name, {"name": name, "hqs": set(), "teams": set(), "states": set(), "zones": set(),
+                                     **{a: 0.0 for a in PNL_AMOUNTS}})
+        g["hqs"].add(e["hq"])
+        for f, bucket in (("team", "teams"), ("state", "states"), ("zone", "zones")):
+            if e.get(f):
+                g[bucket].add(e[f])
+        for a in PNL_AMOUNTS:
+            g[a] += e.get(a) or 0.0
+    out = []
+    for g in groups.values():
+        row = {"name": g["name"], "hq_count": len(g["hqs"]), **pnl_figures(*(g[a] for a in PNL_AMOUNTS))}
+        # Where the group sits in the hierarchy, when it is unambiguous
+        for f, bucket in (("team", "teams"), ("state", "states"), ("zone", "zones")):
+            if f != key and len(g[bucket]) == 1:
+                row[f] = next(iter(g[bucket]))
+        out.append(row)
+    out.sort(key=lambda r: -r["profit"])
+    return out
+
+
+async def require_pnl_viewer(user: dict = Depends(get_current_user)) -> dict:
+    if user.get("role") not in USER_MANAGER_ROLES | PNL_LIMITED_ROLES:
+        raise HTTPException(status_code=403, detail="Your role does not have access to Profit & Loss")
+    return user
+
+
+@api_router.post("/pnl/upload")
+async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_user_manager)):
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
+    contents = await file.read()
+    try:
+        wb = load_workbook(filename=BytesIO(contents), data_only=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
+
+    by_month, skipped = {}, []
+    for sn in wb.sheetnames:
+        ws = wb[sn]
+        default_month = parse_sheet_month(sn) or parse_sheet_month(file.filename or "")
+        entries, sk = parse_pnl_sheet(ws, default_month)
+        skipped.extend({"sheet": sn, **s} for s in sk)
+        for e in entries:
+            month_entries = by_month.setdefault(e["month"], {})
+            prev = month_entries.get(e["hq"].lower())
+            if prev:  # same HQ on two sheets of one month: add them up
+                for a in PNL_AMOUNTS:
+                    if e[a] is not None:
+                        prev[a] = (prev[a] or 0.0) + e[a]
+            else:
+                month_entries[e["hq"].lower()] = e
+    if not by_month:
+        raise HTTPException(
+            status_code=400,
+            detail="No P&L rows found. The sheet needs an HQ column and CTC / Expenses / Sales / Collection "
+                   "columns, plus a Month column or a month in the sheet name.",
+        )
+
+    now = datetime.now(timezone.utc).isoformat()
+    inserted = 0
+    for month, month_entries in by_month.items():
+        docs = list(month_entries.values())
+        for d in docs:
+            d["created_at"] = now
+            d["uploaded_by"] = user.get("name")
+        # Re-uploading a month replaces it
+        await db.pnl_entries.delete_many({"month": month})
+        await db.pnl_entries.insert_many([dict(d) for d in docs])
+        inserted += len(docs)
+    return {"type": "pnl", "months": sorted(by_month), "inserted_count": inserted,
+            "skipped": skipped, "filename": file.filename}
+
+
+@api_router.get("/pnl/months")
+async def pnl_months(user: dict = Depends(require_pnl_viewer)):
+    return {"months": sorted(await db.pnl_entries.distinct("month"), reverse=True)}
+
+
+@api_router.get("/pnl")
+async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_pnl_viewer)):
+    """P&L for a month at every level: HQ, BM/ABM team, state, AGM zone and company.
+    An HQ with no Sales figure in the P&L sheet takes its secondary sales from
+    that month's Territory Performance sheet, when there is one.
+    Only the chairman gets the full figures and the company total; the other
+    P&L roles get only the profit/loss amount per group (`full: false`)."""
+    full = user.get("role") in USER_MANAGER_ROLES
+    months = sorted(await db.pnl_entries.distinct("month"), reverse=True)
+    month = month or (months[0] if months else None)
+    base = {"month": month, "months": months, "cogs_rate": COGS_RATE, "level_labels": PNL_LEVEL_LABELS,
+            "full": full}
+    entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
+    if not entries:
+        return {**base, "company": None, "levels": {lvl: [] for lvl in PNL_LEVELS}, "sales_from_territory": []}
+
+    sales_from_territory = []
+    if any(e.get("sales") is None for e in entries):
+        terr_sales = {}
+        for t in await db.territory_performance.find({"month": month}, {"_id": 0, "hq": 1, "sales_total": 1}).to_list(5000):
+            if t.get("hq") and t.get("sales_total") is not None:
+                k = t["hq"].strip().lower()
+                terr_sales[k] = terr_sales.get(k, 0.0) + t["sales_total"]
+        for e in entries:
+            if e.get("sales") is None and e["hq"].strip().lower() in terr_sales:
+                e["sales"] = terr_sales[e["hq"].strip().lower()]
+                sales_from_territory.append(e["hq"])
+
+    levels = {lvl: pnl_rollup(entries, lvl) for lvl in PNL_LEVELS}
+    if not full:
+        return {**base, "company": None, "sales_from_territory": [],
+                "levels": {lvl: [{k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows]
+                           for lvl, rows in levels.items()}}
+    company = pnl_rollup(entries, None)[0]
+    company.pop("name", None)
+    return {**base, "company": company,
+            "levels": levels, "sales_from_territory": sorted(sales_from_territory)}
+
+
+@api_router.get("/pnl/template")
+async def pnl_template(user: dict = Depends(require_user_manager)):
+    """Blank P&L upload sheet with the expected columns and one example row."""
+    from openpyxl import Workbook
+    from fastapi.responses import Response
+    wb = Workbook()
+    ws = wb.active
+    ws.title = utc_today().strftime("%b %Y")
+    ws.append(PNL_TEMPLATE_HEADERS)
+    ws.append([utc_today().strftime("%Y-%m"), "Indore", "BM name", "Madhya Pradesh", "AGM Central",
+               60000, 15000, 500000, 420000])
+    for col, width in zip("ABCDEFGHI", (10, 18, 18, 18, 16, 12, 12, 12, 12)):
+        ws.column_dimensions[col].width = width
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="pnl_template.xlsx"'},
+    )
 
 
 # ------------------- Meta / filters -------------------
