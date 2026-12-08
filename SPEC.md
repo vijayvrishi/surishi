@@ -187,6 +187,39 @@ sidebar hides disallowed features and direct navigation to a hidden route
 redirects to the user's first allowed screen. Each client reads its own allowed
 set from `GET /api/me/features`. Defaults to all-on for every role.
 
+### 3.8 Profit & Loss
+Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
+**AGM zone** and the **company** as a whole.
+
+- **Income** = collection.
+- **Expenditure** = CTC (salary) + expenses + **COGS**, where COGS is a flat
+  **40% of sales** (`COGS_RATE` in `server.py`).
+- **Profit / loss** = income − expenditure; **margin** = profit ÷ collection.
+
+Data comes from a P&L Excel upload (chairman) — one row per HQ with columns
+Month, HQ, BM/ABM, State, AGM Zone, CTC, Expenses, Sales, Collection
+(`GET /api/pnl/template` downloads a blank sheet). Headers are matched
+flexibly ("CTC (Salary)", "BM / ABM Name", "Zone", "Net Sales (₹)" …);
+columns the app computes itself (COGS, profit, margin, targets) are ignored.
+With no Month column the month comes from the sheet or file name. Several
+rows for the same HQ and month (e.g. one per employee) are added up, and
+"Total" rows are skipped. Re-uploading a month replaces it. An HQ with no
+Sales figure takes its secondary sales from that month's Territory
+Performance sheet, and the screen says which HQs that applied to.
+
+Screen (`/pnl`): month chips, company KPI cards, then HQ / BM-ABM Team /
+State / AGM Zone tabs, each with a profit/loss bar chart (losses in red) and a
+table of collection, expenditure, profit, margin, CTC, expenses, sales and
+COGS, most profitable first.
+
+Access (fixed in code, not part of the Feature Access matrix):
+
+| Role | Sees |
+|---|---|
+| Chairman | Everything: company total and every figure at every level; uploads the sheet and downloads the template |
+| CEO, General Manager (sales), Marketing Head | The profit/loss amount only, per HQ, BM/ABM team, state and AGM zone — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
+| Everyone else | Nothing — the menu item is hidden and the P&L API returns 403 |
+
 ## 4. Architecture
 
 ```
@@ -213,7 +246,7 @@ Browser ── https://app.surishi.in
   No SSH port is open — administration is via AWS SSM Session/Run Command.
 - **TLS**: certbot (Let's Encrypt), auto-renew via `certbot-renew.timer`.
 - **Data collections**: `users`, `tasks`, `brand_performance`,
-  `territory_performance`, `management_dashboard` (all keyed by app-level
+  `territory_performance`, `management_dashboard`, `pnl_entries` (all keyed by app-level
   UUID `id`; performance docs keyed by `month` = `YYYY-MM`).
 
 ## 5. API Summary
@@ -227,11 +260,12 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
+| Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
 
 `/login`, `/register` (public) · `/` dashboard · `/tasks`, `/tasks/:id` ·
-`/reports` · `/performance` · `/profile` · `/users` (chairman only).
+`/reports` · `/performance` · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
 
 ## 7. Operations Runbook
 
