@@ -3,7 +3,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGri
 import { api, apiErrorMessage } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
-import { Loader, EmptyState, StatCard } from "../components/UI";
+import { Loader, EmptyState, StatCard, Modal } from "../components/UI";
 import { UploadModal } from "./Tasks";
 
 const LEVELS = ["hq", "team", "state", "zone"];
@@ -42,6 +42,7 @@ export default function ProfitLoss() {
   const [level, setLevel] = useState("hq");
   const [data, setData] = useState(null);
   const [showUpload, setShowUpload] = useState(false);
+  const [showOverheads, setShowOverheads] = useState(false);
 
   // month null = the latest uploaded month
   function load(m = month) {
@@ -88,7 +89,7 @@ export default function ProfitLoss() {
         <Loader />
       ) : data.months.length === 0 ? (
         <EmptyState text={isUserManager
-          ? "No P&L data uploaded yet. Download the template, fill in each HQ's CTC, expenses, sales and collection, and upload it."
+          ? "No P&L data uploaded yet. Download the template, fill in each HQ's CTC, expenses, sales and collection (and the company's admin CTC, admin expenses and marketing expenses), and upload it."
           : "No P&L data uploaded yet."} />
       ) : (
         <>
@@ -100,7 +101,13 @@ export default function ProfitLoss() {
             ))}
           </div>
 
-          {data.company && <CompanySummary company={data.company} cogsRate={data.cogs_rate} />}
+          {data.company && (
+            <CompanySummary
+              company={data.company}
+              cogsRate={data.cogs_rate}
+              onEditOverheads={isUserManager ? () => setShowOverheads(true) : null}
+            />
+          )}
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "18px 0 12px" }}>
             {LEVELS.map((l) => (
@@ -125,31 +132,116 @@ export default function ProfitLoss() {
         <UploadModal
           endpoint="/pnl/upload"
           title="Upload P&L Sheet"
-          hint="Excel (.xlsx) with one row per HQ: Month, HQ, BM/ABM, State, AGM Zone, CTC, Expenses, Sales, Collection. If there is no Month column, name the sheet by month (e.g. “Sep 2026”). Several rows for the same HQ are added up. Re-uploading a month replaces it."
+          hint="Excel (.xlsx) with one row per HQ: Month, HQ, BM/ABM, State, AGM Zone, CTC, Expenses, Sales, Collection. Company overheads go in Admin CTC, Admin Expenses and Marketing Expenses columns (the template has a “Company Overheads” sheet); they count towards the company total only. If there is no Month column, name the sheet by month (e.g. “Sep 2026”). Several rows for the same HQ are added up. Re-uploading a month replaces it."
           onClose={() => setShowUpload(false)}
           onDone={() => load(month)}
+        />
+      )}
+
+      {showOverheads && data?.company && (
+        <OverheadsModal
+          month={data.month}
+          company={data.company}
+          labels={data.overhead_labels}
+          onClose={() => setShowOverheads(false)}
+          onSaved={() => { setShowOverheads(false); load(month); }}
         />
       )}
     </div>
   );
 }
 
-function CompanySummary({ company, cogsRate }) {
+const OVERHEADS = ["admin_ctc", "admin_expenses", "marketing_expenses"];
+
+function OverheadsModal({ month, company, labels, onClose, onSaved }) {
+  const toast = useToast();
+  const [vals, setVals] = useState(() => Object.fromEntries(OVERHEADS.map((o) => [o, String(company[o] || 0)])));
+  const [saving, setSaving] = useState(false);
+
+  async function save(e) {
+    e.preventDefault();
+    const body = { month };
+    for (const o of OVERHEADS) {
+      const n = Number(vals[o] || 0);
+      if (!Number.isFinite(n) || n < 0) {
+        toast.error(`${labels[o]} must be a number of 0 or more`);
+        return;
+      }
+      body[o] = n;
+    }
+    setSaving(true);
+    try {
+      await api.put("/pnl/overheads", body);
+      toast.success("Company overheads saved");
+      onSaved();
+    } catch (err) {
+      toast.error(apiErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`Company overheads · ${monthLabel(month)}`} onClose={onClose} width={420}>
+      <form onSubmit={save}>
+        <p style={{ fontSize: 13, color: "var(--ink-500)", marginTop: 0 }}>
+          Added to the company total's expenditure only — not to any HQ, team, state or zone.
+        </p>
+        {OVERHEADS.map((o) => (
+          <div key={o} className="field">
+            <label className="field-label">{labels[o]} (₹)</label>
+            <input
+              className="input"
+              type="number"
+              min="0"
+              step="any"
+              value={vals[o]}
+              onChange={(e) => setVals({ ...vals, [o]: e.target.value })}
+            />
+          </div>
+        ))}
+        <button className="btn btn-gold" type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</button>
+      </form>
+    </Modal>
+  );
+}
+
+function CompanySummary({ company, cogsRate, onEditOverheads }) {
   return (
     <div className="card card-pad">
-      <h3 style={{ margin: "0 0 12px" }}>Company</h3>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
+        <h3 style={{ margin: 0 }}>Company</h3>
+        {onEditOverheads && (
+          <button className="btn btn-outline btn-sm" onClick={onEditOverheads}>Edit Admin &amp; Marketing Costs</button>
+        )}
+      </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
         <StatCard label="Income (Collection)" value={rupeesShort(company.collection)} sub={rupees(company.collection)} />
         <StatCard label="CTC Salary" value={rupeesShort(company.ctc)} sub={rupees(company.ctc)} />
         <StatCard label="Expenses" value={rupeesShort(company.expenses)} sub={rupees(company.expenses)} />
         <StatCard label={`COGS (${Math.round(cogsRate * 100)}% of sales)`} value={rupeesShort(company.cogs)} sub={`${rupees(company.cogs)} · Sales ${rupeesShort(company.sales)}`} />
-        <StatCard label="Total Expenditure" value={rupeesShort(company.expenditure)} sub={rupees(company.expenditure)} />
+        <StatCard label="Admin CTC" value={rupeesShort(company.admin_ctc)} sub={rupees(company.admin_ctc)} />
+        <StatCard label="Admin Expenses" value={rupeesShort(company.admin_expenses)} sub={rupees(company.admin_expenses)} />
+        <StatCard label="Marketing Expenses" value={rupeesShort(company.marketing_expenses)} sub={rupees(company.marketing_expenses)} />
+        <StatCard
+          label="Total Expenditure"
+          value={rupeesShort(company.expenditure)}
+          sub={`${rupees(company.expenditure)} · incl. ${rupeesShort(company.overheads)} admin & marketing`}
+        />
         <StatCard
           label={company.profit < 0 ? "Loss" : "Profit"}
           value={rupeesShort(company.profit)}
           accent={profitColor(company.profit)}
           sub={`${rupees(company.profit)}${company.margin_pct != null ? ` · ${company.margin_pct}% of collection` : ""} · ${company.hq_count} HQs`}
         />
+        {company.overheads > 0 && (
+          <StatCard
+            label="HQ Profit (before admin & marketing)"
+            value={rupeesShort(company.hq_profit)}
+            accent={profitColor(company.hq_profit)}
+            sub={rupees(company.hq_profit)}
+          />
+        )}
       </div>
     </div>
   );
