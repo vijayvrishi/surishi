@@ -1,6 +1,8 @@
 """Profit & Loss module.
 - Sheet parsing: flexible headers, month from column / sheet name, HQ rows added up
 - P&L maths: COGS = 40% of sales, profit = collection - (CTC + expenses + COGS)
+- Company overheads (admin CTC, admin expenses, marketing expenses): from the sheet or
+  typed in, added to the company total's expenditure only
 - Roll-ups by HQ, BM/ABM team, state, AGM zone and company
 - Endpoints (in-memory Mongo): upload, report, territory sales fallback, chairman full access, CEO/GM/marketing head profit amount only
 
@@ -64,6 +66,10 @@ class TestHeaders:
         ("Sales", "sales"), ("Net Sales (₹)", "sales"),
         ("Collection", "collection"), ("Sales Collection", "collection"),
         ("Month", "month"),
+        ("Admin CTC", "admin_ctc"), ("Admin Salary", "admin_ctc"), ("Admin CTC (₹)", "admin_ctc"),
+        ("Admin Expenses", "admin_expenses"), ("Admin Exp.", "admin_expenses"),
+        ("Administrative Expenses", "admin_expenses"),
+        ("Marketing Expenses", "marketing_expenses"), ("Marketing Exp", "marketing_expenses"),
     ])
     def test_known_headers(self, header, field):
         assert server.pnl_field(header) == field
@@ -77,7 +83,7 @@ class TestHeaders:
 class TestParseSheet:
     def test_basic_rows_with_title_row(self):
         _, ws = make_sheet(ROWS, title="Surishi P&L September 2026")
-        entries, skipped = server.parse_pnl_sheet(ws, None)
+        entries, skipped, _ = server.parse_pnl_sheet(ws, None)
         assert skipped == []
         assert len(entries) == 4
         indore = next(e for e in entries if e["hq"] == "Indore")
@@ -90,13 +96,13 @@ class TestParseSheet:
     def test_month_from_sheet_name_when_no_month_column(self):
         rows = [r[1:] for r in ROWS]
         _, ws = make_sheet(rows, headers=HEADERS[1:])
-        entries, _ = server.parse_pnl_sheet(ws, server.parse_sheet_month("Oct 2026"))
+        entries, _, _ = server.parse_pnl_sheet(ws, server.parse_sheet_month("Oct 2026"))
         assert {e["month"] for e in entries} == {"2026-10"}
 
     def test_no_month_anywhere_is_reported(self):
         rows = [r[1:] for r in ROWS[:1]]
         _, ws = make_sheet(rows, headers=HEADERS[1:])
-        entries, skipped = server.parse_pnl_sheet(ws, None)
+        entries, skipped, _ = server.parse_pnl_sheet(ws, None)
         assert entries == []
         assert skipped and "month" in skipped[0]["reason"].lower()
 
@@ -107,7 +113,7 @@ class TestParseSheet:
             ["2026-09", "indore", None, None, None, 25000, 4000, 500000, 420000],
         ]
         _, ws = make_sheet(rows)
-        entries, _ = server.parse_pnl_sheet(ws, None)
+        entries, _, _ = server.parse_pnl_sheet(ws, None)
         assert len(entries) == 1
         e = entries[0]
         assert (e["ctc"], e["expenses"], e["sales"], e["collection"]) == (55000, 9000, 500000, 420000)
@@ -116,7 +122,7 @@ class TestParseSheet:
     def test_total_rows_and_blank_rows_skipped(self):
         rows = ROWS[:2] + [[None] * 9, ["2026-09", "Total", None, None, None, 110000, 25000, 700000, 520000]]
         _, ws = make_sheet(rows)
-        entries, _ = server.parse_pnl_sheet(ws, None)
+        entries, _, _ = server.parse_pnl_sheet(ws, None)
         assert {e["hq"] for e in entries} == {"Indore", "Bhopal"}
 
     def test_month_cell_formats(self):
@@ -129,7 +135,7 @@ class TestParseSheet:
 
     def test_sheet_without_hq_column_is_not_a_pnl_sheet(self):
         _, ws = make_sheet([["x", 1]], headers=["Brand", "Sales"])
-        assert server.parse_pnl_sheet(ws, "2026-09") == ([], [])
+        assert server.parse_pnl_sheet(ws, "2026-09") == ([], [], {})
 
 
 # =========================================================
@@ -311,5 +317,109 @@ class TestEndpoints:
         assert r.status_code == 200
         from openpyxl import load_workbook
         wb = load_workbook(io.BytesIO(r.content))
-        entries, _ = server.parse_pnl_sheet(wb.active, None)
+        entries, _, _ = server.parse_pnl_sheet(wb.active, None)
         assert len(entries) == 1  # the template's own example row parses
+
+
+# =========================================================
+# Company overheads: admin CTC, admin expenses, marketing expenses
+# =========================================================
+OH_HEADERS = ["Month", "Admin CTC", "Admin Expenses", "Marketing Expenses"]
+
+
+class TestOverheadParsing:
+    def test_overhead_only_sheet(self):
+        _, ws = make_sheet([["2026-09", 250000, 80000, 150000]], headers=OH_HEADERS)
+        entries, skipped, oh = server.parse_pnl_sheet(ws, None)
+        assert entries == [] and skipped == []
+        assert oh == {"2026-09": {"admin_ctc": 250000, "admin_expenses": 80000, "marketing_expenses": 150000}}
+
+    def test_overhead_columns_beside_hq_rows_are_not_hq_costs(self):
+        headers = HEADERS + ["Admin CTC", "Marketing Expenses"]
+        rows = [ROWS[0] + [100000, None], ROWS[1] + [None, 40000], ["2026-09", "Head Office"] + [None] * 7 + [5000, 0]]
+        _, ws = make_sheet(rows, headers=headers)
+        entries, _, oh = server.parse_pnl_sheet(ws, None)
+        # "Head Office" has only overheads, so it is not an HQ
+        assert {e["hq"] for e in entries} == {"Indore", "Bhopal"}
+        indore = next(e for e in entries if e["hq"] == "Indore")
+        assert (indore["ctc"], indore["expenses"]) == (60000, 15000)
+        assert oh["2026-09"] == {"admin_ctc": 105000, "admin_expenses": 0, "marketing_expenses": 40000}
+
+    def test_total_row_overheads_not_double_counted(self):
+        rows = [["2026-09", 100, 10, 1], ["Total", 100, 10, 1]]
+        _, ws = make_sheet(rows, headers=["Month", "Admin CTC", "Admin Expenses", "Marketing Expenses"])
+        # "Total" sits in the Month column here, so its month is unknown -> reported, not added
+        _, skipped, oh = server.parse_pnl_sheet(ws, None)
+        assert oh["2026-09"]["admin_ctc"] == 100
+        assert len(skipped) == 1
+
+
+class TestOverheadEndpoints:
+    def test_company_total_includes_overheads_from_sheet(self, api):
+        head = api.add_user("chairman")
+        wb, _ = make_sheet(ROWS, sheet_name="P&L")
+        ws2 = wb.create_sheet("Overheads")
+        ws2.append(OH_HEADERS)
+        ws2.append(["2026-09", 250000, 80000, 150000])
+        r = upload(api, head, wb)
+        assert r.status_code == 200, r.text
+        assert r.json()["overhead_months"] == ["2026-09"]
+
+        data = api.get("/api/pnl", headers=head).json()
+        c = data["company"]
+        hq_profit = 1320000 - (220000 + 53000 + 640000)
+        assert c["hq_profit"] == hq_profit
+        assert (c["admin_ctc"], c["admin_expenses"], c["marketing_expenses"]) == (250000, 80000, 150000)
+        assert c["overheads"] == 480000
+        assert c["expenditure"] == 220000 + 53000 + 640000 + 480000
+        assert c["profit"] == hq_profit - 480000
+        assert c["margin_pct"] == round(c["profit"] / 1320000 * 100, 1)
+        # HQ and the other levels are untouched: their profits still add up to the HQ profit
+        for rows in data["levels"].values():
+            assert round(sum(x["profit"] for x in rows), 2) == hq_profit
+
+    def test_typed_in_overheads_and_reupload_without_them_keeps_them(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_sheet(ROWS)[0])
+        r = api.put("/api/pnl/overheads", headers=head,
+                    json={"month": "2026-09", "admin_ctc": 1000, "admin_expenses": 200, "marketing_expenses": 300})
+        assert r.status_code == 200, r.text
+        assert api.get("/api/pnl", headers=head).json()["company"]["overheads"] == 1500
+        upload(api, head, make_sheet(ROWS)[0])  # sheet without overhead columns
+        assert api.get("/api/pnl", headers=head).json()["company"]["overheads"] == 1500
+
+    def test_overheads_only_month(self, api):
+        head = api.add_user("chairman")
+        r = api.put("/api/pnl/overheads", headers=head, json={"month": "2026-10", "marketing_expenses": 5000})
+        assert r.status_code == 200, r.text
+        data = api.get("/api/pnl", headers=head).json()
+        assert data["month"] == "2026-10"
+        assert data["company"]["profit"] == -5000
+        assert data["company"]["admin_ctc"] == 0
+        # Limited roles see no company total, so the month is not listed for them
+        ceo = api.add_user("ceo")
+        assert api.get("/api/pnl/months", headers=ceo).json()["months"] == []
+
+    @pytest.mark.parametrize("body", [{"month": "2026-13"}, {"month": "Sep"}, {"month": "2026-09", "admin_ctc": -1}])
+    def test_bad_overheads_rejected(self, api, body):
+        assert api.put("/api/pnl/overheads", headers=api.add_user("chairman"), json=body).status_code == 422
+
+    @pytest.mark.parametrize("role", ["ceo", "general_manager", "marketing_head", "agm"])
+    def test_only_chairman_sets_overheads(self, api, role):
+        r = api.put("/api/pnl/overheads", headers=api.add_user(role), json={"month": "2026-09", "admin_ctc": 1})
+        assert r.status_code == 403
+
+    def test_limited_roles_unaffected(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_sheet(ROWS)[0])
+        api.put("/api/pnl/overheads", headers=head, json={"month": "2026-09", "admin_ctc": 99999})
+        data = api.get("/api/pnl", headers=api.add_user("ceo")).json()
+        assert data["company"] is None
+        assert next(x for x in data["levels"]["hq"] if x["name"] == "Indore")["profit"] == 145000
+
+    def test_template_has_overheads_sheet(self, api):
+        r = api.get("/api/pnl/template", headers=api.add_user("chairman"))
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(r.content))
+        _, _, oh = server.parse_pnl_sheet(wb["Company Overheads"], None)
+        assert len(oh) == 1 and sum(next(iter(oh.values())).values()) == 480000

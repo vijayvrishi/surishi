@@ -194,6 +194,10 @@ Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
 - **Income** = collection.
 - **Expenditure** = CTC (salary) + expenses + **COGS**, where COGS is a flat
   **40% of sales** (`COGS_RATE` in `server.py`).
+- **Company overheads** — **admin CTC**, **admin expenses** and **marketing
+  expenses** — belong to no HQ, so they are added to the **company total's**
+  expenditure only; HQ, team, state and zone figures leave them out. The
+  company card also shows the HQ profit before these overheads.
 - **Profit / loss** = income − expenditure; **margin** = profit ÷ collection.
 
 Data comes from a P&L Excel upload (chairman) — one row per HQ with columns
@@ -207,7 +211,15 @@ rows for the same HQ and month (e.g. one per employee) are added up, and
 Sales figure takes its secondary sales from that month's Territory
 Performance sheet, and the screen says which HQs that applied to.
 
-Screen (`/pnl`): month chips, company KPI cards, then HQ / BM-ABM Team /
+Company overheads come from Admin CTC / Admin Expenses / Marketing Expenses
+columns anywhere in the upload (the template has a "Company Overheads" sheet:
+Month, Admin CTC, Admin Expenses, Marketing Expenses), summed per month, or
+are typed in by the chairman on the screen ("Edit Admin & Marketing Costs",
+`PUT /api/pnl/overheads`). They are stored per month in `pnl_overheads`. An
+upload replaces a month's overheads only if it has those columns.
+
+Screen (`/pnl`): month chips, company KPI cards (including admin CTC, admin
+expenses and marketing expenses), then HQ / BM-ABM Team /
 State / AGM Zone tabs, each with a profit/loss bar chart (losses in red) and a
 table of collection, expenditure, profit, margin, CTC, expenses, sales and
 COGS, most profitable first.
@@ -246,7 +258,7 @@ Browser ── https://app.surishi.in
   No SSH port is open — administration is via AWS SSM Session/Run Command.
 - **TLS**: certbot (Let's Encrypt), auto-renew via `certbot-renew.timer`.
 - **Data collections**: `users`, `tasks`, `brand_performance`,
-  `territory_performance`, `management_dashboard`, `pnl_entries` (all keyed by app-level
+  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads` (all keyed by app-level
   UUID `id`; performance docs keyed by `month` = `YYYY-MM`).
 
 ## 5. API Summary
@@ -260,7 +272,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
-| Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
+| Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
 

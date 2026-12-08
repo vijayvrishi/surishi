@@ -926,6 +926,7 @@ async def admin_clear_data(admin: dict = Depends(require_user_manager)):
     for key, coll in PERF_COLLECTIONS.items():
         perf_deleted[key] = (await db[coll].delete_many({})).deleted_count
     pnl_deleted = (await db.pnl_entries.delete_many({})).deleted_count
+    await db.pnl_overheads.delete_many({})
     await db.app_meta.delete_one({"key": "seed_task_sheet"})
     return {"tasks_deleted": tasks_deleted, "performance_deleted": perf_deleted, "pnl_deleted": pnl_deleted}
 
@@ -1792,15 +1793,21 @@ async def performance_growth(user: dict = Depends(require_feature("performance")
 # ------------------- Profit & Loss -------------------
 # Monthly P&L per HQ, rolled up to BM/ABM team, state, AGM zone and company.
 # Income is the month's collection; expenditure is CTC (salary) + expenses +
-# COGS, where COGS is a flat 40% of sales. The chairman sees every figure and
-# the company total; these roles see only the profit/loss amount per HQ, team,
-# state and zone. Nobody else sees P&L at all.
+# COGS, where COGS is a flat 40% of sales. The company total also carries the
+# company-level overheads (admin CTC, admin expenses, marketing expenses),
+# which belong to no HQ, so they appear only there. The chairman sees every
+# figure and the company total; these roles see only the profit/loss amount per
+# HQ, team, state and zone. Nobody else sees P&L at all.
 COGS_RATE = 0.40
 PNL_LIMITED_ROLES = {"ceo", "general_manager", "marketing_head"}
 PNL_LIMITED_FIELDS = ("name", "hq_count", "profit", "team", "state", "zone")
 PNL_LEVELS = ["hq", "team", "state", "zone"]
 PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone"}
 PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
+# Company-level overheads, added to the company total's expenditure only
+PNL_OVERHEADS = ("admin_ctc", "admin_expenses", "marketing_expenses")
+PNL_OVERHEAD_LABELS = {"admin_ctc": "Admin CTC", "admin_expenses": "Admin Expenses",
+                       "marketing_expenses": "Marketing Expenses"}
 # Columns that are results, not inputs — the app computes these itself
 PNL_IGNORED_WORDS = ("target", "cogs", "profit", "loss", "margin", "expenditure", "%", "achievement")
 PNL_TEMPLATE_HEADERS = ["Month", "HQ", "BM/ABM", "State", "AGM Zone", "CTC", "Expenses", "Sales", "Collection"]
@@ -1819,6 +1826,14 @@ def pnl_field(header) -> Optional[str]:
         return "month"
     if any(w in s for w in PNL_IGNORED_WORDS):
         return None
+    is_exp = bool(re.search(r"\bexp", s))
+    if re.search(r"\badmin", s):
+        if "ctc" in s or "salar" in s:
+            return "admin_ctc"
+        if is_exp:
+            return "admin_expenses"
+    if re.search(r"\bmarketing\b", s) and is_exp:
+        return "marketing_expenses"
     if "collect" in s:
         return "collection"
     if "ctc" in s or "salary" in s or "salaries" in s:
@@ -1853,9 +1868,12 @@ def pnl_row_month(value, default: Optional[str]) -> Optional[str]:
 
 
 def parse_pnl_sheet(ws, default_month: Optional[str]):
-    """Rows of one P&L sheet -> (entries, skipped). The header row is the first
-    row (within 15) that has an HQ column and at least one amount column.
-    Several rows for the same HQ and month (e.g. one per employee) are added up."""
+    """Rows of one P&L sheet -> (entries, skipped, overheads). The header row is
+    the first row (within 15) that has an HQ column and at least one amount
+    column, or a company overhead column (Admin CTC, Admin Expenses, Marketing
+    Expenses). Several rows for the same HQ and month (e.g. one per employee)
+    are added up. Overheads are summed per month over every row, with or
+    without an HQ: {month: {"admin_ctc": ..., ...}}."""
     rows = list(ws.iter_rows(values_only=True))
     header_idx, col_map = None, {}
     for i, row in enumerate(rows[:15]):
@@ -1864,29 +1882,36 @@ def parse_pnl_sheet(ws, default_month: Optional[str]):
             f = pnl_field(h)
             if f and f not in cmap:
                 cmap[f] = idx
-        if "hq" in cmap and any(a in cmap for a in PNL_AMOUNTS):
+        if ("hq" in cmap and any(a in cmap for a in PNL_AMOUNTS)) or any(o in cmap for o in PNL_OVERHEADS):
             header_idx, col_map = i, cmap
             break
     if header_idx is None:
-        return [], []
+        return [], [], {}
 
-    entries, skipped = {}, []
+    entries, skipped, overheads = {}, [], {}
     for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
         def g(field):
             idx = col_map.get(field)
             return row[idx] if idx is not None and idx < len(row) else None
 
         hq = clean_str(g("hq"))
-        if not hq:
-            continue
-        if re.match(r"(grand )?total\b|sub ?total\b", hq.lower()):
+        if hq and re.match(r"(grand )?total\b|sub ?total\b", hq.lower()):
             continue  # subtotal rows are recomputed by the app
+        oh = {o: to_float(g(o)) for o in PNL_OVERHEADS}
+        has_oh = any(v is not None for v in oh.values())
+        amounts = {a: to_float(g(a)) for a in PNL_AMOUNTS}
+        has_hq = bool(hq) and any(v is not None for v in amounts.values())
+        if not has_oh and not has_hq:
+            continue
         month = pnl_row_month(g("month"), default_month)
         if not month:
             skipped.append({"row": offset, "reason": "No month (add a Month column or name the sheet by month)"})
             continue
-        amounts = {a: to_float(g(a)) for a in PNL_AMOUNTS}
-        if all(v is None for v in amounts.values()):
+        if has_oh:
+            m_oh = overheads.setdefault(month, {o: 0.0 for o in PNL_OVERHEADS})
+            for o, v in oh.items():
+                m_oh[o] += v or 0.0
+        if not has_hq:
             continue
         key = (month, hq.lower())
         e = entries.get(key)
@@ -1899,7 +1924,24 @@ def parse_pnl_sheet(ws, default_month: Optional[str]):
         for a, v in amounts.items():
             if v is not None:
                 e[a] = (e[a] or 0.0) + v
-    return list(entries.values()), skipped
+    return list(entries.values()), skipped, overheads
+
+
+def pnl_company(entries: List[dict], overheads: Optional[dict]) -> dict:
+    """Company total: every HQ added up, then the company overheads added to
+    expenditure. `hq_profit` is the profit before overheads."""
+    company = pnl_rollup(entries, None)[0] if entries else {"hq_count": 0, **pnl_figures(0.0, 0.0, 0.0, 0.0)}
+    company.pop("name", None)
+    oh = {o: round((overheads or {}).get(o) or 0.0, 2) for o in PNL_OVERHEADS}
+    total_oh = round(sum(oh.values()), 2)
+    company.update(oh)
+    company["overheads"] = total_oh
+    company["hq_profit"] = company["profit"]
+    company["expenditure"] = round(company["expenditure"] + total_oh, 2)
+    company["profit"] = round(company["profit"] - total_oh, 2)
+    collection = company["collection"]
+    company["margin_pct"] = round(company["profit"] / collection * 100, 1) if collection else None
+    return company
 
 
 def pnl_figures(ctc: float, expenses: float, sales: float, collection: float) -> dict:
@@ -1956,12 +1998,16 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
     except Exception:
         raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
 
-    by_month, skipped = {}, []
+    by_month, skipped, overheads = {}, [], {}
     for sn in wb.sheetnames:
         ws = wb[sn]
         default_month = parse_sheet_month(sn) or parse_sheet_month(file.filename or "")
-        entries, sk = parse_pnl_sheet(ws, default_month)
+        entries, sk, oh = parse_pnl_sheet(ws, default_month)
         skipped.extend({"sheet": sn, **s} for s in sk)
+        for month, vals in oh.items():
+            m_oh = overheads.setdefault(month, {o: 0.0 for o in PNL_OVERHEADS})
+            for o in PNL_OVERHEADS:
+                m_oh[o] += vals[o]
         for e in entries:
             month_entries = by_month.setdefault(e["month"], {})
             prev = month_entries.get(e["hq"].lower())
@@ -1971,11 +2017,12 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
                         prev[a] = (prev[a] or 0.0) + e[a]
             else:
                 month_entries[e["hq"].lower()] = e
-    if not by_month:
+    if not by_month and not overheads:
         raise HTTPException(
             status_code=400,
             detail="No P&L rows found. The sheet needs an HQ column and CTC / Expenses / Sales / Collection "
-                   "columns, plus a Month column or a month in the sheet name.",
+                   "columns (or Admin CTC / Admin Expenses / Marketing Expenses columns), plus a Month "
+                   "column or a month in the sheet name.",
         )
 
     now = datetime.now(timezone.utc).isoformat()
@@ -1989,13 +2036,51 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
         await db.pnl_entries.delete_many({"month": month})
         await db.pnl_entries.insert_many([dict(d) for d in docs])
         inserted += len(docs)
-    return {"type": "pnl", "months": sorted(by_month), "inserted_count": inserted,
-            "skipped": skipped, "filename": file.filename}
+    # A month's overheads are replaced only when the file gives them; otherwise
+    # the figures already saved (e.g. typed in on the P&L screen) are kept
+    for month, vals in overheads.items():
+        await db.pnl_overheads.update_one(
+            {"month": month},
+            {"$set": {**{o: round(vals[o], 2) for o in PNL_OVERHEADS}, "updated_at": now,
+                      "updated_by": user.get("name")}},
+            upsert=True,
+        )
+    return {"type": "pnl", "months": sorted(set(by_month) | set(overheads)), "inserted_count": inserted,
+            "overhead_months": sorted(overheads), "skipped": skipped, "filename": file.filename}
+
+
+class PnlOverheadsUpdate(BaseModel):
+    month: str = Field(pattern=r"^20\d{2}-(0[1-9]|1[0-2])$")
+    admin_ctc: float = Field(default=0, ge=0)
+    admin_expenses: float = Field(default=0, ge=0)
+    marketing_expenses: float = Field(default=0, ge=0)
+
+
+@api_router.put("/pnl/overheads")
+async def set_pnl_overheads(body: PnlOverheadsUpdate, user: dict = Depends(require_user_manager)):
+    """Set a month's company overheads (admin CTC, admin expenses, marketing
+    expenses). They are added to the company total's expenditure only."""
+    vals = {o: round(getattr(body, o), 2) for o in PNL_OVERHEADS}
+    await db.pnl_overheads.update_one(
+        {"month": body.month},
+        {"$set": {**vals, "updated_at": datetime.now(timezone.utc).isoformat(), "updated_by": user.get("name")}},
+        upsert=True,
+    )
+    return {"month": body.month, **vals}
+
+
+async def pnl_all_months(with_overheads: bool) -> List[str]:
+    """Months with P&L data. Only the chairman sees the company total, so only
+    for them does a month with just overheads count."""
+    months = set(await db.pnl_entries.distinct("month"))
+    if with_overheads:
+        months |= set(await db.pnl_overheads.distinct("month"))
+    return sorted(months, reverse=True)
 
 
 @api_router.get("/pnl/months")
 async def pnl_months(user: dict = Depends(require_pnl_viewer)):
-    return {"months": sorted(await db.pnl_entries.distinct("month"), reverse=True)}
+    return {"months": await pnl_all_months(user.get("role") in USER_MANAGER_ROLES)}
 
 
 @api_router.get("/pnl")
@@ -2006,12 +2091,13 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
     Only the chairman gets the full figures and the company total; the other
     P&L roles get only the profit/loss amount per group (`full: false`)."""
     full = user.get("role") in USER_MANAGER_ROLES
-    months = sorted(await db.pnl_entries.distinct("month"), reverse=True)
+    months = await pnl_all_months(full)
     month = month or (months[0] if months else None)
     base = {"month": month, "months": months, "cogs_rate": COGS_RATE, "level_labels": PNL_LEVEL_LABELS,
-            "full": full}
+            "overhead_labels": PNL_OVERHEAD_LABELS, "full": full}
     entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
-    if not entries:
+    overheads = await db.pnl_overheads.find_one({"month": month}, {"_id": 0}) if month else None
+    if not entries and not (full and overheads):
         return {**base, "company": None, "levels": {lvl: [] for lvl in PNL_LEVELS}, "sales_from_territory": []}
 
     sales_from_territory = []
@@ -2031,8 +2117,7 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
         return {**base, "company": None, "sales_from_territory": [],
                 "levels": {lvl: [{k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows]
                            for lvl, rows in levels.items()}}
-    company = pnl_rollup(entries, None)[0]
-    company.pop("name", None)
+    company = pnl_company(entries, overheads)
     return {**base, "company": company,
             "levels": levels, "sales_from_territory": sorted(sales_from_territory)}
 
@@ -2050,6 +2135,12 @@ async def pnl_template(user: dict = Depends(require_user_manager)):
                60000, 15000, 500000, 420000])
     for col, width in zip("ABCDEFGHI", (10, 18, 18, 18, 16, 12, 12, 12, 12)):
         ws.column_dimensions[col].width = width
+    # Company-level overheads: one row per month, added to the company total only
+    ws2 = wb.create_sheet("Company Overheads")
+    ws2.append(["Month"] + [PNL_OVERHEAD_LABELS[o] for o in PNL_OVERHEADS])
+    ws2.append([utc_today().strftime("%Y-%m"), 250000, 80000, 150000])
+    for col, width in zip("ABCD", (10, 16, 16, 20)):
+        ws2.column_dimensions[col].width = width
     buf = BytesIO()
     wb.save(buf)
     return Response(
