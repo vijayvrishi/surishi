@@ -201,7 +201,8 @@ Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
 - **Profit / loss** = income − expenditure; **margin** = profit ÷ collection.
 
 Data comes from a P&L Excel upload (chairman) — one row per HQ with columns
-Month, HQ, BM/ABM, State, AGM Zone, CTC, Expenses, Sales, Collection
+Month, HQ, KAM, BM/ABM, AGM, General Manager, State, AGM Zone, CTC, Expenses,
+Sales, Collection
 (`GET /api/pnl/template` downloads a blank sheet). Headers are matched
 flexibly ("CTC (Salary)", "BM / ABM Name", "Zone", "Net Sales (₹)" …);
 columns the app computes itself (COGS, profit, margin, targets) are ignored.
@@ -211,11 +212,26 @@ rows for the same HQ and month (e.g. one per employee) are added up, and
 Sales figure takes its secondary sales from that month's Territory
 Performance sheet, and the screen says which HQs that applied to.
 
+**Names.** Each HQ row carries its KAM, BM/ABM, AGM and General Manager
+names. An HQ with several KAMs (several rows) keeps them all. Every level
+shows the names that are the same for the whole group (e.g. a BM/ABM team's
+AGM and GM), and CEO / GM / Marketing Head see these names too. A sheet with
+an AGM column but no AGM Zone column groups the AGM Zone tab by AGM.
+
+**Admin office staff.** Employee name, department, designation and CTC per
+month — from an "Admin Staff" sheet in the upload (Month, Employee Name,
+Department, Designation, CTC; a sheet with no HQ column) or typed in on the
+screen. Shown to the chairman only, grouped by department with department
+CTC totals. When any listed employee has a CTC, **Admin CTC is their CTCs
+added up**; otherwise the Admin CTC figure given on its own is used. An
+upload replaces a month's staff list only if it has one.
+
 Company overheads come from Admin CTC / Admin Expenses / Marketing Expenses
 columns anywhere in the upload (the template has a "Company Overheads" sheet:
 Month, Admin CTC, Admin Expenses, Marketing Expenses), summed per month, or
-are typed in by the chairman on the screen ("Edit Admin & Marketing Costs",
-`PUT /api/pnl/overheads`). They are stored per month in `pnl_overheads`. An
+are typed in by the chairman on the screen ("Edit Admin Staff & Costs",
+`PUT /api/pnl/overheads`, which also takes `admin_staff`). They are stored
+per month, with the staff list, in `pnl_overheads`. An
 upload replaces a month's overheads only if it has those columns.
 
 Screen (`/pnl`): month chips, company KPI cards (including admin CTC, admin
@@ -229,7 +245,7 @@ Access (fixed in code, not part of the Feature Access matrix):
 | Role | Sees |
 |---|---|
 | Chairman | Everything: company total and every figure at every level; uploads the sheet and downloads the template |
-| CEO, General Manager (sales), Marketing Head | The profit/loss amount only, per HQ, BM/ABM team, state and AGM zone — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
+| CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state and AGM zone — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
 | Everyone else | Nothing — the menu item is hidden and the P&L API returns 403 |
 
 ## 4. Architecture

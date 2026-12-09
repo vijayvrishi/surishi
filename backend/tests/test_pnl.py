@@ -1,6 +1,7 @@
 """Profit & Loss module.
 - Sheet parsing: flexible headers, month from column / sheet name, HQ rows added up
 - P&L maths: COGS = 40% of sales, profit = collection - (CTC + expenses + COGS)
+- Names on each HQ: KAM, BM/ABM, AGM, General Manager; admin office staff list by department
 - Company overheads (admin CTC, admin expenses, marketing expenses): from the sheet or
   typed in, added to the company total's expenditure only
 - Roll-ups by HQ, BM/ABM team, state, AGM zone and company
@@ -60,7 +61,10 @@ class TestHeaders:
         ("HQ", "hq"), ("HQ Name", "hq"), ("H.Q.", "hq"), ("Headquarter", "hq"),
         ("BM/ABM", "team"), ("BM / ABM Name", "team"), ("ABM", "team"), ("Team", "team"),
         ("Business Manager", "team"),
-        ("State", "state"), ("AGM Zone", "zone"), ("Zone", "zone"), ("AGM", "zone"),
+        ("State", "state"), ("AGM Zone", "zone"), ("Zone", "zone"),
+        ("AGM", "agm"), ("AGM Name", "agm"), ("Asst. General Manager", "agm"),
+        ("KAM", "kam"), ("KAM Name", "kam"), ("Key Account Manager", "kam"),
+        ("GM", "gm"), ("General Manager", "gm"), ("General Manager (Sales)", "gm"), ("GM Name", "gm"),
         ("CTC", "ctc"), ("CTC (Salary)", "ctc"), ("Salary", "ctc"),
         ("Expenses", "expenses"), ("Field Expense", "expenses"),
         ("Sales", "sales"), ("Net Sales (₹)", "sales"),
@@ -423,3 +427,133 @@ class TestOverheadEndpoints:
         wb = load_workbook(io.BytesIO(r.content))
         _, _, oh = server.parse_pnl_sheet(wb["Company Overheads"], None)
         assert len(oh) == 1 and sum(next(iter(oh.values())).values()) == 480000
+
+
+# =========================================================
+# Names: KAM, BM/ABM, AGM, General Manager; admin office staff
+# =========================================================
+NAME_HEADERS = ["Month", "HQ", "KAM", "BM/ABM", "AGM", "General Manager", "State", "AGM Zone",
+                "CTC", "Expenses", "Sales", "Collection"]
+NAME_ROWS = [
+    ["2026-09", "Indore", "Kiran", "Rahul (BM)", "Vikram", "Suresh", "Madhya Pradesh", "Central", 60000, 15000, 500000, 420000],
+    ["2026-09", "Bhopal", "Meena", "Rahul (BM)", "Vikram", "Suresh", "Madhya Pradesh", "Central", 50000, 10000, 200000, 100000],
+    ["2026-09", "Pune", "Asha", "Sneha (BM)", "Deepak", "Suresh", "Maharashtra", "West", 70000, 20000, 600000, 550000],
+]
+STAFF_HEADERS = ["Month", "Employee Name", "Department", "Designation", "CTC"]
+STAFF_ROWS = [
+    ["2026-09", "Anil", "Accounts", "Accountant", 40000],
+    ["2026-09", "Bina", "Accounts", "Clerk", 20000],
+    ["2026-09", "Chetan", "HR", "HR Executive", 30000],
+]
+
+
+class TestNames:
+    def test_names_parsed_per_hq(self):
+        _, ws = make_sheet(NAME_ROWS, headers=NAME_HEADERS)
+        entries, _, _ = server.parse_pnl_sheet(ws, None)
+        indore = next(e for e in entries if e["hq"] == "Indore")
+        assert (indore["kam"], indore["team"], indore["agm"], indore["gm"], indore["zone"]) == \
+            ("Kiran", "Rahul (BM)", "Vikram", "Suresh", "Central")
+
+    def test_several_kams_in_one_hq_are_all_kept(self):
+        rows = [NAME_ROWS[0], ["2026-09", "Indore", "Ravi"] + [None] * 5 + [10000, 0, None, None],
+                ["2026-09", "Indore", "kiran"] + [None] * 5 + [1, 0, None, None]]
+        _, ws = make_sheet(rows, headers=NAME_HEADERS)
+        entries, _, _ = server.parse_pnl_sheet(ws, None)
+        assert entries[0]["kam"] == "Kiran, Ravi"
+        assert entries[0]["ctc"] == 70001
+
+    def test_report_shows_names_at_each_level(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_sheet(NAME_ROWS, headers=NAME_HEADERS)[0])
+        data = api.get("/api/pnl", headers=head).json()
+        indore = next(x for x in data["levels"]["hq"] if x["name"] == "Indore")
+        assert (indore["kam"], indore["team"], indore["agm"], indore["gm"]) == ("Kiran", "Rahul (BM)", "Vikram", "Suresh")
+        rahul = next(x for x in data["levels"]["team"] if x["name"] == "Rahul (BM)")
+        assert rahul["agm"] == "Vikram" and rahul["gm"] == "Suresh"
+        assert "kam" not in rahul  # two KAMs under this BM
+        central = next(x for x in data["levels"]["zone"] if x["name"] == "Central")
+        assert central["agm"] == "Vikram"
+
+    def test_limited_roles_see_names(self, api):
+        upload(api, api.add_user("chairman"), make_sheet(NAME_ROWS, headers=NAME_HEADERS)[0])
+        data = api.get("/api/pnl", headers=api.add_user("general_manager")).json()
+        indore = next(x for x in data["levels"]["hq"] if x["name"] == "Indore")
+        assert indore["kam"] == "Kiran" and indore["gm"] == "Suresh"
+        assert "ctc" not in indore
+
+    def test_agm_column_without_zone_groups_zones_by_agm(self, api):
+        head = api.add_user("chairman")
+        headers = ["Month", "HQ", "AGM", "CTC", "Expenses", "Sales", "Collection"]
+        rows = [["2026-09", "Indore", "Vikram", 1, 1, 1, 10], ["2026-09", "Pune", "Deepak", 1, 1, 1, 10]]
+        upload(api, head, make_sheet(rows, headers=headers)[0])
+        zones = api.get("/api/pnl", headers=head).json()["levels"]["zone"]
+        assert {z["name"] for z in zones} == {"Vikram", "Deepak"}
+
+
+class TestAdminStaff:
+    @pytest.mark.parametrize("header,field", [
+        ("Employee Name", "name"), ("Name", "name"), ("Staff Name", "name"), ("Department", "department"),
+        ("Dept", "department"), ("Designation", "designation"), ("CTC", "ctc"), ("Salary (₹)", "ctc"),
+        ("Month", "month"),
+    ])
+    def test_staff_headers(self, header, field):
+        assert server.pnl_staff_field(header) == field
+
+    def test_parse_staff_sheet(self):
+        _, ws = make_sheet(STAFF_ROWS + [["2026-09", "Total", None, None, 90000]], headers=STAFF_HEADERS)
+        staff, skipped = server.parse_staff_sheet(ws, None)
+        assert skipped == []
+        assert [(p["name"], p["department"], p["ctc"]) for p in staff["2026-09"]] == \
+            [("Anil", "Accounts", 40000), ("Bina", "Accounts", 20000), ("Chetan", "HR", 30000)]
+
+    def test_upload_staff_sets_admin_ctc(self, api):
+        head = api.add_user("chairman")
+        wb, _ = make_sheet(ROWS, sheet_name="P&L")
+        ws = wb.create_sheet("Admin Staff")
+        ws.append(STAFF_HEADERS)
+        for r in STAFF_ROWS:
+            ws.append(r)
+        oh = wb.create_sheet("Overheads")
+        oh.append(OH_HEADERS)
+        oh.append(["2026-09", 999999, 80000, 150000])  # the staff list's CTCs win
+        r = upload(api, head, wb)
+        assert r.status_code == 200, r.text
+        assert r.json()["staff_count"] == 3 and r.json()["inserted_count"] == 4
+        c = api.get("/api/pnl", headers=head).json()["company"]
+        assert c["admin_ctc"] == 90000 and c["admin_ctc_from_staff"] is True
+        assert c["overheads"] == 90000 + 80000 + 150000
+        assert [p["department"] for p in c["admin_staff"]] == ["Accounts", "Accounts", "HR"]
+
+    def test_staff_without_ctc_keeps_typed_admin_ctc(self, api):
+        head = api.add_user("chairman")
+        r = api.put("/api/pnl/overheads", headers=head, json={
+            "month": "2026-09", "admin_ctc": 5000,
+            "admin_staff": [{"name": "Anil", "department": "Accounts"}, {"name": "  ", "department": "HR"}]})
+        assert r.status_code == 200, r.text
+        c = api.get("/api/pnl", headers=head).json()["company"]
+        assert c["admin_ctc"] == 5000 and c["admin_ctc_from_staff"] is False
+        assert [p["name"] for p in c["admin_staff"]] == ["Anil"]
+        # Leaving admin_staff out keeps the saved list
+        api.put("/api/pnl/overheads", headers=head, json={"month": "2026-09", "admin_ctc": 6000})
+        assert len(api.get("/api/pnl", headers=head).json()["company"]["admin_staff"]) == 1
+
+    def test_limited_roles_never_see_staff(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_sheet(ROWS)[0])
+        api.put("/api/pnl/overheads", headers=head, json={
+            "month": "2026-09", "admin_staff": [{"name": "Anil", "department": "Accounts", "ctc": 1}]})
+        r = api.get("/api/pnl", headers=api.add_user("ceo"))
+        assert "Anil" not in r.text
+
+    def test_template_staff_sheet_parses(self, api):
+        r = api.get("/api/pnl/template", headers=api.add_user("chairman"))
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(r.content))
+        staff, _ = server.parse_staff_sheet(wb["Admin Staff"], None)
+        people = next(iter(staff.values()))
+        assert sum(p["ctc"] for p in people) == 250000
+        # and the staff sheet is not mistaken for HQ rows or overheads
+        assert server.parse_pnl_sheet(wb["Admin Staff"], None) == ([], [], {})
+        entries, _, _ = server.parse_pnl_sheet(wb.active, None)
+        assert entries[0]["kam"] == "KAM name" and entries[0]["gm"] == "GM name"
