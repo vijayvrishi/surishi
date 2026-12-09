@@ -7,6 +7,9 @@ import { Loader, EmptyState, StatCard, Modal } from "../components/UI";
 import { UploadModal } from "./Tasks";
 
 const LEVELS = ["hq", "team", "state", "zone"];
+// People and places named on each HQ row, in the order the tables show them
+const NAME_FIELDS = ["kam", "team", "agm", "gm", "state", "zone"];
+const contextLabels = { kam: "KAM", team: "BM / ABM", agm: "AGM", gm: "General Manager", state: "State", zone: "AGM Zone" };
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };
 
 function monthLabel(m) {
@@ -132,7 +135,7 @@ export default function ProfitLoss() {
         <UploadModal
           endpoint="/pnl/upload"
           title="Upload P&L Sheet"
-          hint="Excel (.xlsx) with one row per HQ: Month, HQ, BM/ABM, State, AGM Zone, CTC, Expenses, Sales, Collection. Company overheads go in Admin CTC, Admin Expenses and Marketing Expenses columns (the template has a “Company Overheads” sheet); they count towards the company total only. If there is no Month column, name the sheet by month (e.g. “Sep 2026”). Several rows for the same HQ are added up. Re-uploading a month replaces it."
+          hint="Excel (.xlsx) with one row per HQ: Month, HQ, KAM, BM/ABM, AGM, General Manager, State, AGM Zone, CTC, Expenses, Sales, Collection. Admin office employees go on an “Admin Staff” sheet (Month, Employee Name, Department, Designation, CTC). Company overheads go in Admin CTC, Admin Expenses and Marketing Expenses columns (the template has a “Company Overheads” sheet); they count towards the company total only. If there is no Month column, name the sheet by month (e.g. “Sep 2026”). Several rows for the same HQ are added up. Re-uploading a month replaces it."
           onClose={() => setShowUpload(false)}
           onDone={() => load(month)}
         />
@@ -156,7 +159,18 @@ const OVERHEADS = ["admin_ctc", "admin_expenses", "marketing_expenses"];
 function OverheadsModal({ month, company, labels, onClose, onSaved }) {
   const toast = useToast();
   const [vals, setVals] = useState(() => Object.fromEntries(OVERHEADS.map((o) => [o, String(company[o] || 0)])));
+  const [staff, setStaff] = useState(() => (company.admin_staff || []).map((p) => ({
+    name: p.name, department: p.department === "Unassigned" ? "" : p.department || "",
+    designation: p.designation || "", ctc: p.ctc != null ? String(p.ctc) : "",
+  })));
   const [saving, setSaving] = useState(false);
+  const staffCtc = staff.filter((p) => p.name.trim() && p.ctc !== "");
+  const ctcFromStaff = staffCtc.length > 0;
+  const staffTotal = staffCtc.reduce((t, p) => t + (Number(p.ctc) || 0), 0);
+
+  function setPerson(i, field, value) {
+    setStaff(staff.map((p, j) => (j === i ? { ...p, [field]: value } : p)));
+  }
 
   async function save(e) {
     e.preventDefault();
@@ -168,6 +182,16 @@ function OverheadsModal({ month, company, labels, onClose, onSaved }) {
         return;
       }
       body[o] = n;
+    }
+    body.admin_staff = [];
+    for (const p of staff) {
+      if (!p.name.trim()) continue;
+      const ctc = p.ctc === "" ? null : Number(p.ctc);
+      if (ctc != null && (!Number.isFinite(ctc) || ctc < 0)) {
+        toast.error(`CTC for ${p.name} must be a number of 0 or more`);
+        return;
+      }
+      body.admin_staff.push({ name: p.name.trim(), department: p.department.trim(), designation: p.designation.trim() || null, ctc });
     }
     setSaving(true);
     try {
@@ -182,7 +206,7 @@ function OverheadsModal({ month, company, labels, onClose, onSaved }) {
   }
 
   return (
-    <Modal title={`Company overheads · ${monthLabel(month)}`} onClose={onClose} width={420}>
+    <Modal title={`Company overheads · ${monthLabel(month)}`} onClose={onClose} width={720}>
       <form onSubmit={save}>
         <p style={{ fontSize: 13, color: "var(--ink-500)", marginTop: 0 }}>
           Added to the company total's expenditure only — not to any HQ, team, state or zone.
@@ -195,11 +219,38 @@ function OverheadsModal({ month, company, labels, onClose, onSaved }) {
               type="number"
               min="0"
               step="any"
-              value={vals[o]}
+              value={o === "admin_ctc" && ctcFromStaff ? String(staffTotal) : vals[o]}
+              disabled={o === "admin_ctc" && ctcFromStaff}
               onChange={(e) => setVals({ ...vals, [o]: e.target.value })}
             />
+            {o === "admin_ctc" && ctcFromStaff && (
+              <div style={{ fontSize: 12, color: "var(--ink-500)", marginTop: 4 }}>
+                Worked out from the admin office staff CTCs below.
+              </div>
+            )}
           </div>
         ))}
+
+        <div className="field">
+          <label className="field-label">Admin office staff</label>
+          {staff.length === 0 && (
+            <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 6 }}>
+              No employees listed. Add each admin office employee with their department.
+            </div>
+          )}
+          {staff.map((p, i) => (
+            <div key={i} style={{ display: "grid", gridTemplateColumns: "1.3fr 1.1fr 1.1fr 0.9fr auto", gap: 6, marginBottom: 6 }}>
+              <input className="input" placeholder="Employee name" value={p.name} onChange={(e) => setPerson(i, "name", e.target.value)} />
+              <input className="input" placeholder="Department" value={p.department} onChange={(e) => setPerson(i, "department", e.target.value)} />
+              <input className="input" placeholder="Designation" value={p.designation} onChange={(e) => setPerson(i, "designation", e.target.value)} />
+              <input className="input" placeholder="CTC (₹)" type="number" min="0" step="any" value={p.ctc} onChange={(e) => setPerson(i, "ctc", e.target.value)} />
+              <button type="button" className="btn btn-outline btn-sm" aria-label={`Remove ${p.name || "employee"}`}
+                onClick={() => setStaff(staff.filter((_, j) => j !== i))}>✕</button>
+            </div>
+          ))}
+          <button type="button" className="btn btn-outline btn-sm"
+            onClick={() => setStaff([...staff, { name: "", department: "", designation: "", ctc: "" }])}>+ Add employee</button>
+        </div>
         <button className="btn btn-gold" type="submit" disabled={saving}>{saving ? "Saving…" : "Save"}</button>
       </form>
     </Modal>
@@ -212,7 +263,7 @@ function CompanySummary({ company, cogsRate, onEditOverheads }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
         <h3 style={{ margin: 0 }}>Company</h3>
         {onEditOverheads && (
-          <button className="btn btn-outline btn-sm" onClick={onEditOverheads}>Edit Admin &amp; Marketing Costs</button>
+          <button className="btn btn-outline btn-sm" onClick={onEditOverheads}>Edit Admin Staff &amp; Costs</button>
         )}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
@@ -243,6 +294,63 @@ function CompanySummary({ company, cogsRate, onEditOverheads }) {
           />
         )}
       </div>
+      {company.admin_staff?.length > 0 && <AdminStaff staff={company.admin_staff} fromStaff={company.admin_ctc_from_staff} />}
+    </div>
+  );
+}
+
+// Admin office employees grouped by department, with each department's CTC
+function AdminStaff({ staff, fromStaff }) {
+  const depts = {};
+  for (const p of staff) (depts[p.department || "Unassigned"] ||= []).push(p);
+  const names = Object.keys(depts).sort((a, b) => a.localeCompare(b));
+  const anyCtc = staff.some((p) => p.ctc != null);
+  return (
+    <div style={{ marginTop: 16 }}>
+      <h4 style={{ margin: "0 0 8px" }}>
+        Admin Office Staff · {staff.length} {staff.length === 1 ? "employee" : "employees"} in {names.length}{" "}
+        {names.length === 1 ? "department" : "departments"}
+      </h4>
+      {fromStaff && (
+        <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 8 }}>
+          Admin CTC above is these employees' CTCs added up.
+        </div>
+      )}
+      <div className="scroll-x">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Department</th>
+              <th>Employee</th>
+              <th>Designation</th>
+              {anyCtc && <th>CTC</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {names.map((d) => {
+              const people = depts[d];
+              const total = people.reduce((t, p) => t + (p.ctc || 0), 0);
+              return [
+                ...people.map((p, i) => (
+                  <tr key={`${d}-${i}`}>
+                    <td style={{ fontWeight: 600 }}>{i === 0 ? d : ""}</td>
+                    <td>{p.name}</td>
+                    <td>{p.designation || "—"}</td>
+                    {anyCtc && <td>{rupees(p.ctc)}</td>}
+                  </tr>
+                )),
+                anyCtc && people.length > 1 && (
+                  <tr key={`${d}-total`} style={{ background: "var(--ink-50, #f8fafc)" }}>
+                    <td />
+                    <td colSpan={2} style={{ fontStyle: "italic" }}>{d} total</td>
+                    <td style={{ fontWeight: 700 }}>{rupees(total)}</td>
+                  </tr>
+                ),
+              ];
+            })}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -253,8 +361,7 @@ function LevelView({ level, label, rows, full }) {
   const chartRows = rows.slice(0, 25).map((r) => ({ name: r.name, profit: Math.round(r.profit) }));
   const losses = rows.filter((r) => r.profit < 0).length;
   // Show where each group sits in the hierarchy (e.g. an HQ's team, state and zone)
-  const context = ["team", "state", "zone"].filter((f) => f !== level && rows.some((r) => r[f]));
-  const contextLabels = { team: "BM / ABM", state: "State", zone: "AGM Zone" };
+  const context = NAME_FIELDS.filter((f) => f !== level && rows.some((r) => r[f]));
 
   return (
     <div className="card card-pad">

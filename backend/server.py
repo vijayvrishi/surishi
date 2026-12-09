@@ -1800,7 +1800,10 @@ async def performance_growth(user: dict = Depends(require_feature("performance")
 # HQ, team, state and zone. Nobody else sees P&L at all.
 COGS_RATE = 0.40
 PNL_LIMITED_ROLES = {"ceo", "general_manager", "marketing_head"}
-PNL_LIMITED_FIELDS = ("name", "hq_count", "profit", "team", "state", "zone")
+# People named on each HQ row: KAM, BM/ABM (team), AGM and General Manager,
+# plus the HQ's state and AGM zone
+PNL_NAME_FIELDS = ("kam", "team", "agm", "gm", "state", "zone")
+PNL_LIMITED_FIELDS = ("name", "hq_count", "profit") + PNL_NAME_FIELDS
 PNL_LEVELS = ["hq", "team", "state", "zone"]
 PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone"}
 PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
@@ -1810,7 +1813,9 @@ PNL_OVERHEAD_LABELS = {"admin_ctc": "Admin CTC", "admin_expenses": "Admin Expens
                        "marketing_expenses": "Marketing Expenses"}
 # Columns that are results, not inputs — the app computes these itself
 PNL_IGNORED_WORDS = ("target", "cogs", "profit", "loss", "margin", "expenditure", "%", "achievement")
-PNL_TEMPLATE_HEADERS = ["Month", "HQ", "BM/ABM", "State", "AGM Zone", "CTC", "Expenses", "Sales", "Collection"]
+PNL_TEMPLATE_HEADERS = ["Month", "HQ", "KAM", "BM/ABM", "AGM", "General Manager", "State", "AGM Zone",
+                        "CTC", "Expenses", "Sales", "Collection"]
+PNL_STAFF_TEMPLATE_HEADERS = ["Month", "Employee Name", "Department", "Designation", "CTC"]
 
 
 def pnl_field(header) -> Optional[str]:
@@ -1844,8 +1849,14 @@ def pnl_field(header) -> Optional[str]:
         return "sales"
     if "state" in s:
         return "state"
-    if "zone" in s or re.fullmatch(r"agm( name)?", s):
+    if "zone" in s:
         return "zone"
+    if re.search(r"\bkam\b", s) or "key account" in s:
+        return "kam"
+    if re.search(r"\bagm\b", s) or re.search(r"\b(asst\.?|assistant) general manager\b", s):
+        return "agm"
+    if re.search(r"\bgm\b", s) or "general manager" in s:
+        return "gm"
     if re.search(r"\b(a?bm|team|business manager|area manager)\b", s):
         return "team"
     if s.startswith("hq") or "h.q" in s or "headquarter" in s or s == "territory":
@@ -1917,14 +1928,83 @@ def parse_pnl_sheet(ws, default_month: Optional[str]):
         e = entries.get(key)
         if e is None:
             e = entries[key] = {"id": str(uuid.uuid4()), "month": month, "hq": hq,
-                                "team": None, "state": None, "zone": None,
+                                **{f: None for f in PNL_NAME_FIELDS},
                                 "ctc": None, "expenses": None, "sales": None, "collection": None}
-        for f in ("team", "state", "zone"):
-            e[f] = e[f] or clean_str(g(f))
+        for f in PNL_NAME_FIELDS:
+            v = clean_str(g(f))
+            if f == "kam" and v and e[f] and v.lower() not in [k.strip().lower() for k in e[f].split(",")]:
+                e[f] = f"{e[f]}, {v}"  # an HQ can have several KAMs
+            else:
+                e[f] = e[f] or v
         for a, v in amounts.items():
             if v is not None:
                 e[a] = (e[a] or 0.0) + v
     return list(entries.values()), skipped, overheads
+
+
+def pnl_staff_field(header) -> Optional[str]:
+    """Column of an admin office staff sheet: Month, Employee Name, Department,
+    Designation, CTC."""
+    if header is None:
+        return None
+    s = re.sub(r"\(.*?\)", " ", norm_header(header))
+    s = re.sub(r"\s+", " ", s).strip()
+    if s in ("month", "period", "month year"):
+        return "month"
+    if "depart" in s or re.fullmatch(r"dept\.?( name)?", s):
+        return "department"
+    if "designation" in s or s in ("role", "position", "post", "title"):
+        return "designation"
+    if "ctc" in s or "salar" in s:
+        return "ctc"
+    if "name" in s or s in ("employee", "staff", "person"):
+        return "name"
+    return None
+
+
+def parse_staff_sheet(ws, default_month: Optional[str]):
+    """Admin office staff sheet (no HQ column; Employee Name and Department
+    columns) -> ({month: [{name, department, designation, ctc}]}, skipped)."""
+    rows = list(ws.iter_rows(values_only=True))
+    col_map = None
+    header_idx = 0
+    for i, row in enumerate(rows[:15]):
+        cmap = {}
+        for idx, h in enumerate(row or ()):
+            f = pnl_staff_field(h)
+            if f and f not in cmap:
+                cmap[f] = idx
+        if "name" in cmap and "department" in cmap:
+            header_idx, col_map = i, cmap
+            break
+    if col_map is None:
+        return {}, []
+    staff, skipped = {}, []
+    for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+        def g(field):
+            idx = col_map.get(field)
+            return row[idx] if idx is not None and idx < len(row) else None
+
+        name = clean_str(g("name"))
+        if not name or re.match(r"(grand )?total\b|sub ?total\b", name.lower()):
+            continue
+        month = pnl_row_month(g("month"), default_month)
+        if not month:
+            skipped.append({"row": offset, "reason": "No month (add a Month column or name the sheet by month)"})
+            continue
+        staff.setdefault(month, []).append({
+            "name": name, "department": clean_str(g("department")) or "Unassigned",
+            "designation": clean_str(g("designation")), "ctc": to_float(g("ctc")),
+        })
+    return staff, skipped
+
+
+def pnl_admin_ctc(overheads: Optional[dict]) -> float:
+    """Admin CTC is the staff list's CTCs added up when the list has any;
+    otherwise the Admin CTC figure given on its own."""
+    oh = overheads or {}
+    staff_ctc = [p["ctc"] for p in oh.get("admin_staff") or [] if p.get("ctc") is not None]
+    return sum(staff_ctc) if staff_ctc else (oh.get("admin_ctc") or 0.0)
 
 
 def pnl_company(entries: List[dict], overheads: Optional[dict]) -> dict:
@@ -1933,8 +2013,12 @@ def pnl_company(entries: List[dict], overheads: Optional[dict]) -> dict:
     company = pnl_rollup(entries, None)[0] if entries else {"hq_count": 0, **pnl_figures(0.0, 0.0, 0.0, 0.0)}
     company.pop("name", None)
     oh = {o: round((overheads or {}).get(o) or 0.0, 2) for o in PNL_OVERHEADS}
+    oh["admin_ctc"] = round(pnl_admin_ctc(overheads), 2)
     total_oh = round(sum(oh.values()), 2)
     company.update(oh)
+    staff = (overheads or {}).get("admin_staff") or []
+    company["admin_staff"] = staff
+    company["admin_ctc_from_staff"] = any(p.get("ctc") is not None for p in staff)
     company["overheads"] = total_oh
     company["hq_profit"] = company["profit"]
     company["expenditure"] = round(company["expenditure"] + total_oh, 2)
@@ -1962,21 +2046,21 @@ def pnl_rollup(entries: List[dict], key: Optional[str]) -> List[dict]:
     groups = {}
     for e in entries:
         name = (e.get(key) or "Unassigned") if key else "Company"
-        g = groups.setdefault(name, {"name": name, "hqs": set(), "teams": set(), "states": set(), "zones": set(),
+        g = groups.setdefault(name, {"name": name, "hqs": set(), **{f: set() for f in PNL_NAME_FIELDS},
                                      **{a: 0.0 for a in PNL_AMOUNTS}})
         g["hqs"].add(e["hq"])
-        for f, bucket in (("team", "teams"), ("state", "states"), ("zone", "zones")):
+        for f in PNL_NAME_FIELDS:
             if e.get(f):
-                g[bucket].add(e[f])
+                g[f].add(e[f])
         for a in PNL_AMOUNTS:
             g[a] += e.get(a) or 0.0
     out = []
     for g in groups.values():
         row = {"name": g["name"], "hq_count": len(g["hqs"]), **pnl_figures(*(g[a] for a in PNL_AMOUNTS))}
         # Where the group sits in the hierarchy, when it is unambiguous
-        for f, bucket in (("team", "teams"), ("state", "states"), ("zone", "zones")):
-            if f != key and len(g[bucket]) == 1:
-                row[f] = next(iter(g[bucket]))
+        for f in PNL_NAME_FIELDS:
+            if f != key and len(g[f]) == 1:
+                row[f] = next(iter(g[f]))
         out.append(row)
     out.sort(key=lambda r: -r["profit"])
     return out
@@ -1998,11 +2082,16 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
     except Exception:
         raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
 
-    by_month, skipped, overheads = {}, [], {}
+    by_month, skipped, overheads, staff = {}, [], {}, {}
     for sn in wb.sheetnames:
         ws = wb[sn]
         default_month = parse_sheet_month(sn) or parse_sheet_month(file.filename or "")
         entries, sk, oh = parse_pnl_sheet(ws, default_month)
+        if not entries and not oh and not sk:
+            # Not an HQ or overheads sheet: maybe the admin office staff list
+            st, sk = parse_staff_sheet(ws, default_month)
+            for month, people in st.items():
+                staff.setdefault(month, []).extend(people)
         skipped.extend({"sheet": sn, **s} for s in sk)
         for month, vals in oh.items():
             m_oh = overheads.setdefault(month, {o: 0.0 for o in PNL_OVERHEADS})
@@ -2017,12 +2106,13 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
                         prev[a] = (prev[a] or 0.0) + e[a]
             else:
                 month_entries[e["hq"].lower()] = e
-    if not by_month and not overheads:
+    if not by_month and not overheads and not staff:
         raise HTTPException(
             status_code=400,
             detail="No P&L rows found. The sheet needs an HQ column and CTC / Expenses / Sales / Collection "
-                   "columns (or Admin CTC / Admin Expenses / Marketing Expenses columns), plus a Month "
-                   "column or a month in the sheet name.",
+                   "columns (or Admin CTC / Admin Expenses / Marketing Expenses columns, or an admin staff "
+                   "list with Employee Name and Department columns), plus a Month column or a month in "
+                   "the sheet name.",
         )
 
     now = datetime.now(timezone.utc).isoformat()
@@ -2045,8 +2135,24 @@ async def upload_pnl(file: UploadFile = File(...), user: dict = Depends(require_
                       "updated_by": user.get("name")}},
             upsert=True,
         )
-    return {"type": "pnl", "months": sorted(set(by_month) | set(overheads)), "inserted_count": inserted,
-            "overhead_months": sorted(overheads), "skipped": skipped, "filename": file.filename}
+    # Likewise a month's admin staff list is replaced only by a file that has one
+    for month, people in staff.items():
+        await db.pnl_overheads.update_one(
+            {"month": month},
+            {"$set": {"admin_staff": people, "updated_at": now, "updated_by": user.get("name")}},
+            upsert=True,
+        )
+    return {"type": "pnl", "months": sorted(set(by_month) | set(overheads) | set(staff)),
+            "inserted_count": inserted, "overhead_months": sorted(overheads),
+            "staff_months": sorted(staff), "staff_count": sum(len(p) for p in staff.values()),
+            "skipped": skipped, "filename": file.filename}
+
+
+class PnlStaffMember(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    department: str = Field(default="", max_length=120)
+    designation: Optional[str] = Field(default=None, max_length=120)
+    ctc: Optional[float] = Field(default=None, ge=0)
 
 
 class PnlOverheadsUpdate(BaseModel):
@@ -2054,6 +2160,8 @@ class PnlOverheadsUpdate(BaseModel):
     admin_ctc: float = Field(default=0, ge=0)
     admin_expenses: float = Field(default=0, ge=0)
     marketing_expenses: float = Field(default=0, ge=0)
+    # Admin office employees; left out = keep the saved list
+    admin_staff: Optional[List[PnlStaffMember]] = Field(default=None, max_length=500)
 
 
 @api_router.put("/pnl/overheads")
@@ -2061,6 +2169,13 @@ async def set_pnl_overheads(body: PnlOverheadsUpdate, user: dict = Depends(requi
     """Set a month's company overheads (admin CTC, admin expenses, marketing
     expenses). They are added to the company total's expenditure only."""
     vals = {o: round(getattr(body, o), 2) for o in PNL_OVERHEADS}
+    if body.admin_staff is not None:
+        vals["admin_staff"] = [
+            {"name": p.name.strip(), "department": p.department.strip() or "Unassigned",
+             "designation": (p.designation or "").strip() or None,
+             "ctc": round(p.ctc, 2) if p.ctc is not None else None}
+            for p in body.admin_staff if p.name.strip()
+        ]
     await db.pnl_overheads.update_one(
         {"month": body.month},
         {"$set": {**vals, "updated_at": datetime.now(timezone.utc).isoformat(), "updated_by": user.get("name")}},
@@ -2112,6 +2227,10 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
                 e["sales"] = terr_sales[e["hq"].strip().lower()]
                 sales_from_territory.append(e["hq"])
 
+    for e in entries:
+        # A sheet with an AGM column but no zone column: group zones by AGM
+        if not e.get("zone") and e.get("agm"):
+            e["zone"] = e["agm"]
     levels = {lvl: pnl_rollup(entries, lvl) for lvl in PNL_LEVELS}
     if not full:
         return {**base, "company": None, "sales_from_territory": [],
@@ -2131,9 +2250,9 @@ async def pnl_template(user: dict = Depends(require_user_manager)):
     ws = wb.active
     ws.title = utc_today().strftime("%b %Y")
     ws.append(PNL_TEMPLATE_HEADERS)
-    ws.append([utc_today().strftime("%Y-%m"), "Indore", "BM name", "Madhya Pradesh", "AGM Central",
-               60000, 15000, 500000, 420000])
-    for col, width in zip("ABCDEFGHI", (10, 18, 18, 18, 16, 12, 12, 12, 12)):
+    ws.append([utc_today().strftime("%Y-%m"), "Indore", "KAM name", "BM name", "AGM name", "GM name",
+               "Madhya Pradesh", "AGM Central", 60000, 15000, 500000, 420000])
+    for col, width in zip("ABCDEFGHIJKL", (10, 16, 16, 16, 16, 18, 16, 14, 12, 12, 12, 12)):
         ws.column_dimensions[col].width = width
     # Company-level overheads: one row per month, added to the company total only
     ws2 = wb.create_sheet("Company Overheads")
@@ -2141,6 +2260,14 @@ async def pnl_template(user: dict = Depends(require_user_manager)):
     ws2.append([utc_today().strftime("%Y-%m"), 250000, 80000, 150000])
     for col, width in zip("ABCD", (10, 16, 16, 20)):
         ws2.column_dimensions[col].width = width
+    # Admin office employees by department; their CTCs add up to Admin CTC
+    ws3 = wb.create_sheet("Admin Staff")
+    ws3.append(PNL_STAFF_TEMPLATE_HEADERS)
+    month = utc_today().strftime("%Y-%m")
+    ws3.append([month, "Employee name", "Accounts", "Accountant", 150000])
+    ws3.append([month, "Employee name", "HR", "HR Executive", 100000])
+    for col, width in zip("ABCDE", (10, 22, 18, 18, 12)):
+        ws3.column_dimensions[col].width = width
     buf = BytesIO()
     wb.save(buf)
     return Response(
