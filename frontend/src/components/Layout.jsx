@@ -7,6 +7,7 @@ const NAV_ITEMS = [
   { to: "/reviews", label: "Employee Review", icon: "🧑‍💼", feature: "reviews" },
   { to: "/performance", label: "Performance", icon: "📈", feature: "performance" },
   { to: "/reports", label: "Reports", icon: "📄", feature: "reports" },
+  { to: "/company", label: "About Surishi", icon: "🏢" }, // always visible
   { to: "/profile", label: "Profile", icon: "👤" }, // always visible
 ];
 

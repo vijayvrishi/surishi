@@ -2298,6 +2298,126 @@ async def pnl_template(user: dict = Depends(require_user_manager)):
     )
 
 
+# ------------------- Company profile -------------------
+# The "About Surishi" page: every signed-in user reads it, the chairman edits
+# it. Text is stored in app_meta under "company_profile"; the optional
+# company profile PDF in company_files.
+class CompanyLeader(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    title: str = Field(default="", max_length=120)
+
+
+class CompanyProfileUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    tagline: str = Field(default="", max_length=200)
+    about: str = Field(default="", max_length=5000)
+    mission: str = Field(default="", max_length=2000)
+    vision: str = Field(default="", max_length=2000)
+    founded: str = Field(default="", max_length=40)
+    address: str = Field(default="", max_length=500)
+    phone: str = Field(default="", max_length=60)
+    email: str = Field(default="", max_length=120)
+    website: str = Field(default="", max_length=200)
+    brands: List[str] = Field(default_factory=list, max_length=200)
+    leadership: List[CompanyLeader] = Field(default_factory=list, max_length=50)
+
+
+# Default text is taken from the company's introductory brochure; the chairman can change it.
+COMPANY_PROFILE_DEFAULT = {
+    "name": "Surishi Pharmaceuticals",
+    "tagline": "Rooted in Research, Powered by Patents",
+    "about": (
+        "Surishi Pharmaceuticals is a specialty-driven healthcare company committed to advancing women's "
+        "health, gynecology, and IVF care. We bring together research, innovation, and compassion to create "
+        "patented, evidence-based formulations that make a real difference in women's lives.\n\n"
+        "Our portfolio covers key stages of a woman's journey: IVF & fertility support, PCOS & PCOD "
+        "management, hormonal treatments from menarche to menopause, and nutritional supplementation for "
+        "preconception, pregnancy and postnatal care.\n\n"
+        "Manufacturing & quality: WHO-GMP compliant modern plants, GLP standards for labs, ISO 9001:2015 "
+        "systems and FSSAI-approved products."
+    ),
+    "mission": ("Empowering women through thoughtful, effective healthcare - restoring the natural rhythm "
+                "of hormonal and emotional balance."),
+    "vision": ("To be the most trusted partner in women's health - globally recognized for ethical "
+               "innovation and care."),
+    "founded": "",
+    "address": (
+        "Headquarter: Surishi Pharmaceuticals (Pvt. Ltd.), 7, J P Market, J P Block, Pitampura, Delhi - 110034\n"
+        "Corporate Office: 204, Soni Sarovar Tower, Old MHB Colony, Borivali, Mumbai, Maharashtra - 400092\n"
+        "Export Business: Leonrod Strasse 56, 80636 Munich, Germany"
+    ),
+    "phone": "", "email": "", "website": "https://surishi.in",
+    "brands": ["MITOV", "SU Preg", "SURLETRO", "SU Dydro", "Asta CoQ10", "Femisun-D", "SULAC", "Fero-XT"],
+    "leadership": [{"name": "Shri. Rajinder Aggarwal", "title": "Founder"}],
+}
+
+
+@api_router.get("/company")
+async def get_company_profile(user: dict = Depends(get_current_user)):
+    doc = await db.app_meta.find_one({"key": "company_profile"}, {"_id": 0})
+    value = {**COMPANY_PROFILE_DEFAULT, **((doc or {}).get("value") or {})}
+    return {**value, "updated_at": (doc or {}).get("updated_at"), "updated_by": (doc or {}).get("updated_by"),
+            "can_edit": user.get("role") in USER_MANAGER_ROLES, "brochure": await company_brochure_info()}
+
+
+@api_router.put("/company")
+async def set_company_profile(req: CompanyProfileUpdate, user: dict = Depends(require_user_manager)):
+    value = {k: (v.strip() if isinstance(v, str) else v) for k, v in req.model_dump().items()}
+    if not value["name"]:
+        raise HTTPException(status_code=422, detail="Company name is required")
+    value["brands"] = list(dict.fromkeys(b.strip() for b in req.brands if b.strip()))  # no blanks or repeats
+    value["leadership"] = [{"name": p.name.strip(), "title": p.title.strip()} for p in req.leadership if p.name.strip()]
+    now = datetime.now(timezone.utc).isoformat()
+    await db.app_meta.update_one(
+        {"key": "company_profile"},
+        {"$set": {"key": "company_profile", "value": value, "updated_at": now, "updated_by": user.get("name")}},
+        upsert=True,
+    )
+    return {**value, "updated_at": now, "updated_by": user.get("name"), "can_edit": True,
+            "brochure": await company_brochure_info()}
+
+
+# Company profile PDF (brochure): one file, kept whole in a single document,
+# so it must stay under MongoDB's 16 MB document limit
+BROCHURE_MAX_BYTES = 15 * 1024 * 1024
+
+
+async def company_brochure_info() -> Optional[dict]:
+    return await db.company_files.find_one({"key": "brochure"}, {"_id": 0, "data": 0, "key": 0})
+
+
+@api_router.post("/company/brochure")
+async def upload_company_brochure(file: UploadFile = File(...), user: dict = Depends(require_user_manager)):
+    data = await file.read(BROCHURE_MAX_BYTES + 1)
+    if len(data) > BROCHURE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="The PDF is larger than 15 MB. Please upload a smaller file.")
+    if not data.startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+    name = os.path.basename(file.filename or "") or "company-profile.pdf"
+    info = {"filename": name, "size": len(data), "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "uploaded_by": user.get("name")}
+    await db.company_files.update_one({"key": "brochure"}, {"$set": {"key": "brochure", "data": data, **info}},
+                                      upsert=True)
+    return info
+
+
+@api_router.get("/company/brochure")
+async def get_company_brochure(user: dict = Depends(get_current_user)):
+    from fastapi.responses import Response
+    doc = await db.company_files.find_one({"key": "brochure"})
+    if not doc:
+        raise HTTPException(status_code=404, detail="No company profile PDF has been uploaded")
+    safe = re.sub(r'[^A-Za-z0-9._ -]', "_", doc.get("filename") or "company-profile.pdf")
+    return Response(content=bytes(doc["data"]), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{safe}"'})
+
+
+@api_router.delete("/company/brochure")
+async def delete_company_brochure(user: dict = Depends(require_user_manager)):
+    await db.company_files.delete_one({"key": "brochure"})
+    return {"deleted": True}
+
+
 # ------------------- Employee Review -------------------
 # Monthly review of each field employee from an uploaded sheet: sales, days
 # present, hours worked, doctor calls and tour-plan (TP) deviation. Averages

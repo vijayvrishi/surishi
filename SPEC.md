@@ -285,6 +285,16 @@ Access: the "Employee Review" feature in the Feature Access matrix (off by
 default). Of those who can see it, admins (chairman, marketing head, deputy
 head) upload the sheet and download the template.
 
+### 3.10 About Surishi (company profile)
+
+Every logged-in user sees `/company` ("About Surishi" in the sidebar): name,
+tagline, About Us, mission, vision, brands, leadership and contact details.
+The default text comes from the company's introductory brochure. The
+chairman can edit every field (Edit Company Profile) and upload the company
+profile PDF (max 15 MB, must be a PDF), which everyone can view inline or
+download; uploading again replaces it. The profile is stored in `app_meta`
+(key `company_profile`) and the PDF in `company_files` (key `brochure`).
+
 ## 4. Architecture
 
 ```
@@ -311,7 +321,7 @@ Browser ── https://app.surishi.in
   No SSH port is open — administration is via AWS SSM Session/Run Command.
 - **TLS**: certbot (Let's Encrypt), auto-renew via `certbot-renew.timer`.
 - **Data collections**: `users`, `tasks`, `brand_performance`,
-  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads`, `employee_reviews` (all keyed by app-level
+  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads`, `employee_reviews`, `company_files` (all keyed by app-level
   UUID `id`; performance docs keyed by `month` = `YYYY-MM`).
 
 ## 5. API Summary
@@ -324,6 +334,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Users | `GET /api/users`, `GET /api/me/features`; chairman: `PATCH /api/admin/users/{id}`, `POST /api/admin/users/{id}/reset-password`, `DELETE /api/admin/users/{id}`, `GET/DELETE /api/admin/reset-requests[/{id}]`, `GET/PUT /api/admin/permissions`, `DELETE /api/admin/data`, `GET /api/admin/pending-users`, `POST /api/admin/pending-users/{id}/approve`, `DELETE /api/admin/pending-users/{id}` |
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
 | Employee Review | with the feature: `GET /api/reviews?month=`; admins with the feature: `POST /api/reviews/upload`, `GET /api/reviews/template` |
+| Company profile | any user: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
 | Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
@@ -331,7 +342,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 ## 6. Frontend Routes
 
 `/login`, `/register` (public) · `/` dashboard · `/reviews` (Employee Review) · `/tasks/:id` (`/tasks` redirects to `/reviews`) ·
-`/reports` · `/performance` · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
+`/reports` · `/performance` · `/company` (About Surishi) · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
 
 ## 7. Operations Runbook
 
