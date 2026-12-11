@@ -10,7 +10,8 @@ const TASK_CREATOR_ROLES = new Set([...ADMIN_ROLES, "ceo"]);
 // Roles that see Profit & Loss: the chairman in full; the others profit/loss only
 const PNL_ROLES = new Set([...USER_MANAGER_ROLES, "ceo", "general_manager", "marketing_head"]);
 
-const ALL_FEATURES = ["dashboard", "tasks", "performance", "reports"];
+// Used only if the features call fails; Employee Review stays hidden until the server says otherwise
+const ALL_FEATURES = ["dashboard", "performance", "reports"];
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {

@@ -51,7 +51,7 @@ export default function Login() {
           height={110}
           style={{ borderRadius: 24, boxShadow: "var(--shadow-md)", marginBottom: 14 }}
         />
-        <div style={{ fontSize: 14, color: "var(--gold-100)", opacity: 0.9 }}>Marketing Execution Portal</div>
+        <div style={{ fontSize: 14, color: "var(--gold-100)", opacity: 0.9 }}>Employee Review Management</div>
       </div>
       {forgotMode ? (
         <form onSubmit={handleForgot} className="card card-pad" style={{ width: 360, maxWidth: "90vw" }}>

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 const NAV_ITEMS = [
   { to: "/", label: "Dashboard", icon: "📊", end: true, feature: "dashboard" },
-  { to: "/tasks", label: "Tasks", icon: "✅", feature: "tasks" },
+  { to: "/reviews", label: "Employee Review", icon: "🧑‍💼", feature: "reviews" },
   { to: "/performance", label: "Performance", icon: "📈", feature: "performance" },
   { to: "/reports", label: "Reports", icon: "📄", feature: "reports" },
   { to: "/profile", label: "Profile", icon: "👤" }, // always visible
@@ -102,8 +102,8 @@ export default function Layout() {
               <div style={{ fontWeight: 800, fontSize: 16, color: "#fff", letterSpacing: -0.3 }}>
                 Surishi
               </div>
-              <div style={{ fontSize: 11, color: "var(--gold-100)", opacity: 0.85 }}>
-                Marketing Execution
+              <div style={{ fontSize: 11, color: "var(--gold-100)", opacity: 0.85, whiteSpace: "normal", lineHeight: 1.25 }}>
+                Employee Review Management
               </div>
             </div>
           </div>

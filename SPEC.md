@@ -1,4 +1,4 @@
-# Surishi Pharmaceuticals — Marketing Execution App: Specification
+# Surishi Pharmaceuticals — Employee Review Management App: Specification
 
 Live at **https://app.surishi.in** · Repo: `vijayvrishi/surishi` · API spec: `backend/openapi.json` (Swagger UI at `/docs`)
 
@@ -71,6 +71,12 @@ prevents that from happening going forward.
   request. No email service is involved.
 
 ### 3.2 Tasks
+> **The Tasks page has been replaced by Employee Review (§3.9).** Task
+> records, the task API and task uploads remain, and the Dashboard and
+> Reports still show tasks; a task opened from either (`/tasks/:id`) is
+> visible to roles that see the Dashboard or Reports. `/tasks` now redirects
+> to `/reviews`.
+
 Fields: title, description, assignee, role, HQ, frequency (bucket:
 `daily|weekly|monthly|quarterly|yearly|ongoing|scheduled|other` plus the
 original free-text `frequency_label`, e.g. "Per CME schedule"),
@@ -177,15 +183,17 @@ Users & Access screen (chairman): edit role/name/HQ, reset password, delete;
 plus **Feature Access** and a Danger Zone (clear all data).
 
 ### 3.7 Feature Access (chairman-controlled RBAC)
-The chairman decides, per role, which features (Dashboard, Tasks, Performance,
-Reports) each role can see, via a role × feature checkbox matrix on the Users &
+The chairman decides, per role, which features (Dashboard, Employee Review,
+Performance, Reports) each role can see, via a role × feature checkbox matrix on the Users &
 Access screen (`GET/PUT /api/admin/permissions`). Profile is always visible;
 Users & Access is chairman-only; the chairman always has full access. Access is
 enforced on the **backend** — the relevant endpoints are gated with a
 `require_feature(...)` dependency returning 403 — and reflected in the UI: the
 sidebar hides disallowed features and direct navigation to a hidden route
 redirects to the user's first allowed screen. Each client reads its own allowed
-set from `GET /api/me/features`. Defaults to all-on for every role.
+set from `GET /api/me/features`. Defaults to all-on for every role except
+**Employee Review, which is off for every role until the chairman turns it
+on** (`FEATURES_DEFAULT_OFF`), because it shows each employee's sales and CTC.
 
 ### 3.8 Profit & Loss
 Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
@@ -248,6 +256,35 @@ Access (fixed in code, not part of the Feature Access matrix):
 | CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state and AGM zone — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
 | Everyone else | Nothing — the menu item is hidden and the P&L API returns 403 |
 
+### 3.9 Employee Review
+Monthly review of each employee, from an uploaded Excel sheet (one row per
+employee): Month, Employee Name, Designation, HQ, Sales, CTC, Expenses, Days
+Present, Hours Worked, Doctor Calls, TP Deviated Days. Average columns (Avg
+Hours, Avg Calls) may be given instead of totals; an Employee Code column is
+optional. Headers are matched flexibly ("No. of Dr. Calls", "No. of days TP
+deviated"); a TP Deviation % column is ignored because the app works it out.
+With no Month column the month comes from the sheet or file name. "Total"
+rows are skipped; re-uploading a month replaces it (`employee_reviews`).
+
+Per employee the app shows sales, CTC + expenses, days present, hours worked
+in the month, **average hours per day present**, **average doctor calls per
+day present**, TP deviated days and **TP deviation % = TP deviated days ÷
+days present**.
+
+**Low performer** — any one of:
+- average doctor calls below **6** a day (`REVIEW_MIN_AVG_CALLS`);
+- average hours below **6** a day (`REVIEW_MIN_AVG_HOURS`);
+- sales below the employee's own **CTC + expenses**.
+
+A rule is checked only when its figures are in the sheet. Exactly 6 meets the
+minimum. The page (`/reviews`) lists low performers first with the reasons,
+highlights the failing figures, and has summary cards, a low-performers
+filter and search.
+
+Access: the "Employee Review" feature in the Feature Access matrix (off by
+default). Of those who can see it, admins (chairman, marketing head, deputy
+head) upload the sheet and download the template.
+
 ## 4. Architecture
 
 ```
@@ -274,7 +311,7 @@ Browser ── https://app.surishi.in
   No SSH port is open — administration is via AWS SSM Session/Run Command.
 - **TLS**: certbot (Let's Encrypt), auto-renew via `certbot-renew.timer`.
 - **Data collections**: `users`, `tasks`, `brand_performance`,
-  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads` (all keyed by app-level
+  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads`, `employee_reviews` (all keyed by app-level
   UUID `id`; performance docs keyed by `month` = `YYYY-MM`).
 
 ## 5. API Summary
@@ -286,13 +323,14 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Auth | `POST /api/auth/register` (pending approval, no token), `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/change-password`, `POST /api/auth/forgot-password` |
 | Users | `GET /api/users`, `GET /api/me/features`; chairman: `PATCH /api/admin/users/{id}`, `POST /api/admin/users/{id}/reset-password`, `DELETE /api/admin/users/{id}`, `GET/DELETE /api/admin/reset-requests[/{id}]`, `GET/PUT /api/admin/permissions`, `DELETE /api/admin/data`, `GET /api/admin/pending-users`, `POST /api/admin/pending-users/{id}/approve`, `DELETE /api/admin/pending-users/{id}` |
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
+| Employee Review | with the feature: `GET /api/reviews?month=`; admins with the feature: `POST /api/reviews/upload`, `GET /api/reviews/template` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
 | Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
 
-`/login`, `/register` (public) · `/` dashboard · `/tasks`, `/tasks/:id` ·
+`/login`, `/register` (public) · `/` dashboard · `/reviews` (Employee Review) · `/tasks/:id` (`/tasks` redirects to `/reviews`) ·
 `/reports` · `/performance` · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
 
 ## 7. Operations Runbook

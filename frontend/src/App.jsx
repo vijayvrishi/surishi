@@ -5,7 +5,7 @@ import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
-import Tasks from "./pages/Tasks";
+import Reviews from "./pages/Reviews";
 import TaskDetail from "./pages/TaskDetail";
 import Reports from "./pages/Reports";
 import Performance from "./pages/Performance";
@@ -30,7 +30,7 @@ function UserManagerRoute({ children }) {
 
 const FEATURE_PATHS = [
   ["dashboard", "/"],
-  ["tasks", "/tasks"],
+  ["reviews", "/reviews"],
   ["performance", "/performance"],
   ["reports", "/reports"],
 ];
@@ -55,6 +55,15 @@ function FeatureRoute({ feature, children }) {
   return children;
 }
 
+// Task records no longer have a page of their own; a task opened from the
+// Dashboard or Reports is visible to roles that see either of those
+function TaskRoute({ children }) {
+  const { hasFeature, loading } = useAuth();
+  if (loading) return <div className="center-page"><Loader /></div>;
+  if (!hasFeature("dashboard") && !hasFeature("reports")) return <Navigate to={firstAllowedPath(hasFeature)} replace />;
+  return children;
+}
+
 function PublicRoute({ children }) {
   const { user, loading } = useAuth();
   if (loading) return <div className="center-page"><Loader /></div>;
@@ -75,8 +84,9 @@ function AppRoutes() {
         }
       >
         <Route path="/" element={<FeatureRoute feature="dashboard"><Dashboard /></FeatureRoute>} />
-        <Route path="/tasks" element={<FeatureRoute feature="tasks"><Tasks /></FeatureRoute>} />
-        <Route path="/tasks/:id" element={<FeatureRoute feature="tasks"><TaskDetail /></FeatureRoute>} />
+        <Route path="/reviews" element={<FeatureRoute feature="reviews"><Reviews /></FeatureRoute>} />
+        <Route path="/tasks" element={<Navigate to="/reviews" replace />} />
+        <Route path="/tasks/:id" element={<TaskRoute><TaskDetail /></TaskRoute>} />
         <Route path="/reports" element={<FeatureRoute feature="reports"><Reports /></FeatureRoute>} />
         <Route path="/performance" element={<FeatureRoute feature="performance"><Performance /></FeatureRoute>} />
         <Route

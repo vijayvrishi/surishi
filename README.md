@@ -1,4 +1,4 @@
-# Surishi Pharmaceuticals Marketing Execution App
+# Surishi Pharmaceuticals Employee Review Management App
 
 Mobile + web app for Surishi Pharmaceuticals marketing execution: monthly Excel-driven
 task tracking, sales collection vs targets, performance analytics, and reporting.

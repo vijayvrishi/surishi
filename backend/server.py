@@ -81,9 +81,12 @@ ROLE_ALIASES = {
 USER_MANAGER_ROLES = {"chairman"}
 # Features whose visibility the chairman controls per role (Profile is always on;
 # Users/permissions are chairman-only regardless).
-FEATURES = ["dashboard", "tasks", "performance", "reports"]
-FEATURE_LABELS = {"dashboard": "Dashboard", "tasks": "Tasks",
+FEATURES = ["dashboard", "reviews", "performance", "reports"]
+FEATURE_LABELS = {"dashboard": "Dashboard", "reviews": "Employee Review",
                   "performance": "Performance", "reports": "Reports"}
+# Features a role does not get until the chairman turns them on in the
+# Feature Access matrix (Employee Review shows each employee's sales and CTC)
+FEATURES_DEFAULT_OFF = {"reviews"}
 CATEGORIES = ["task", "sales_collection", "target"]
 STATUSES = ["pending", "in_progress", "completed"]
 HEADS = ["company", "scientific_inputs", "engagement"]
@@ -272,7 +275,8 @@ async def require_user_manager(user: dict = Depends(get_current_user)) -> dict:
 
 # ------------------- Feature access (chairman-controlled) -------------------
 async def get_feature_permissions() -> dict:
-    """Role -> list of visible features. Missing/unknown roles default to all on."""
+    """Role -> list of visible features. Roles the chairman has not set get every
+    feature except FEATURES_DEFAULT_OFF."""
     doc = await db.app_meta.find_one({"key": "feature_permissions"})
     stored = (doc or {}).get("value") or {}
     out = {}
@@ -281,15 +285,19 @@ async def get_feature_permissions() -> dict:
             out[role] = list(FEATURES)  # chairman always sees everything
         else:
             feats = stored.get(role)
-            out[role] = [f for f in feats if f in FEATURES] if isinstance(feats, list) else list(FEATURES)
+            out[role] = [f for f in feats if f in FEATURES] if isinstance(feats, list) else default_features()
     return out
+
+
+def default_features() -> list:
+    return [f for f in FEATURES if f not in FEATURES_DEFAULT_OFF]
 
 
 async def features_for_user(user: dict) -> list:
     if user.get("role") == "chairman":
         return list(FEATURES)
     perms = await get_feature_permissions()
-    return perms.get(user.get("role"), list(FEATURES))
+    return perms.get(user.get("role"), default_features())
 
 
 def require_feature(feature: str):
@@ -298,6 +306,18 @@ def require_feature(feature: str):
             return user
         if feature not in await features_for_user(user):
             raise HTTPException(status_code=403, detail=f"Your role does not have access to {FEATURE_LABELS.get(feature, feature)}")
+        return user
+    return dep
+
+
+def require_any_feature(*features: str):
+    """Allowed if the role has at least one of `features`. Task records are no
+    longer a page of their own; the Dashboard and Reports still show them."""
+    async def dep(user: dict = Depends(get_current_user)) -> dict:
+        if user.get("role") == "chairman":
+            return user
+        if not set(features) & set(await features_for_user(user)):
+            raise HTTPException(status_code=403, detail="Your role does not have access to tasks")
         return user
     return dep
 
@@ -927,6 +947,7 @@ async def admin_clear_data(admin: dict = Depends(require_user_manager)):
         perf_deleted[key] = (await db[coll].delete_many({})).deleted_count
     pnl_deleted = (await db.pnl_entries.delete_many({})).deleted_count
     await db.pnl_overheads.delete_many({})
+    await db.employee_reviews.delete_many({})
     await db.app_meta.delete_one({"key": "seed_task_sheet"})
     return {"tasks_deleted": tasks_deleted, "performance_deleted": perf_deleted, "pnl_deleted": pnl_deleted}
 
@@ -964,7 +985,7 @@ async def list_tasks(
     role: Optional[str] = None,
     period: Optional[str] = None,
     search: Optional[str] = None,
-    user: dict = Depends(require_feature("tasks")),
+    user: dict = Depends(require_any_feature("dashboard", "reports")),
 ):
     query = {}
     if frequency:
@@ -1000,12 +1021,12 @@ async def list_tasks(
 
 
 @api_router.get("/tasks/{task_id}")
-async def get_task(task_id: str, user: dict = Depends(require_feature("tasks"))):
+async def get_task(task_id: str, user: dict = Depends(require_any_feature("dashboard", "reports"))):
     return await get_visible_task(task_id, user)
 
 
 @api_router.patch("/tasks/{task_id}")
-async def update_task(task_id: str, req: TaskUpdate, user: dict = Depends(require_feature("tasks"))):
+async def update_task(task_id: str, req: TaskUpdate, user: dict = Depends(require_any_feature("dashboard", "reports"))):
     task = await get_visible_task(task_id, user)
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
 
@@ -2274,6 +2295,254 @@ async def pnl_template(user: dict = Depends(require_user_manager)):
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="pnl_template.xlsx"'},
+    )
+
+
+# ------------------- Employee Review -------------------
+# Monthly review of each field employee from an uploaded sheet: sales, days
+# present, hours worked, doctor calls and tour-plan (TP) deviation. Averages
+# are per day present. A low performer is anyone with fewer than 6 doctor
+# calls a day on average, OR fewer than 6 hours a day on average, OR sales
+# below their own CTC + expenses. Who sees it is set in the Feature Access
+# matrix ("reviews", off by default); admins with access upload the sheet.
+REVIEW_MIN_AVG_CALLS = 6
+REVIEW_MIN_AVG_HOURS = 6
+REVIEW_NUMBERS = ("sales", "ctc", "expenses", "days_present", "hours", "avg_hours",
+                  "calls", "avg_calls", "tp_deviated_days")
+REVIEW_TEMPLATE_HEADERS = ["Month", "Employee Name", "Designation", "HQ", "Sales", "CTC", "Expenses",
+                           "Days Present", "Hours Worked", "Doctor Calls", "TP Deviated Days"]
+
+
+def review_field(header) -> Optional[str]:
+    """Map an Employee Review sheet header to its field, e.g. "No. of Dr Calls"
+    -> calls, "Avg Hours / Day" -> avg_hours, "Days TP Deviated" -> tp_deviated_days."""
+    if header is None:
+        return None
+    raw = str(header).lower()
+    s = re.sub(r"\(.*?\)", " ", norm_header(header))
+    s = re.sub(r"[./]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return None
+    if s in ("month", "period", "month year"):
+        return "month"
+    avg = bool(re.search(r"\b(avg|average|per day|daily)\b", s))
+    if re.search(r"\btp\b", s) or "tour plan" in s:
+        if "%" in raw or "percent" in s or "pct" in s:
+            return None  # worked out by the app
+        return "tp_deviated_days" if "deviat" in s else None
+    if "call" in s:
+        return "avg_calls" if avg else "calls"
+    if re.search(r"\b(hours?|hrs?)\b", s):
+        return "avg_hours" if avg else "hours"
+    if "present" in s or "attendance" in s or s in ("days worked", "working days attended"):
+        return "days_present"
+    if "target" in s or "%" in raw or "achiev" in s:
+        return None
+    if "sale" in s:
+        return "sales"
+    if "ctc" in s or "salar" in s:
+        return "ctc"
+    if "expens" in s:
+        return "expenses"
+    if "designation" in s or s in ("role", "post", "position", "title"):
+        return "designation"
+    if s.startswith("hq") or "headquarter" in s or s in ("territory", "h q"):
+        return "hq"
+    if re.search(r"\b(code|id|emp no|employee no)\b", s):
+        return "code"
+    if "name" in s or s in ("employee", "staff", "person"):
+        return "name"
+    return None
+
+
+def parse_review_sheet(ws, default_month: Optional[str]):
+    """Rows of one Employee Review sheet -> (entries, skipped). The header row
+    is the first (within 15) with an employee name column and at least one
+    measure. Rows for the same employee, HQ and month are added up."""
+    rows = list(ws.iter_rows(values_only=True))
+    header_idx, col_map = None, {}
+    for i, row in enumerate(rows[:15]):
+        cmap = {}
+        for idx, h in enumerate(row or ()):
+            f = review_field(h)
+            if f and f not in cmap:
+                cmap[f] = idx
+        if "name" in cmap and any(n in cmap for n in REVIEW_NUMBERS):
+            header_idx, col_map = i, cmap
+            break
+    if header_idx is None:
+        return [], []
+
+    entries, skipped = {}, []
+    for offset, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+        def g(field):
+            idx = col_map.get(field)
+            return row[idx] if idx is not None and idx < len(row) else None
+
+        name = clean_str(g("name"))
+        if not name or re.match(r"(grand )?total\b|sub ?total\b", name.lower()):
+            continue
+        nums = {n: to_float(g(n)) for n in REVIEW_NUMBERS}
+        if all(v is None for v in nums.values()):
+            continue
+        month = pnl_row_month(g("month"), default_month)
+        if not month:
+            skipped.append({"row": offset, "reason": "No month (add a Month column or name the sheet by month)"})
+            continue
+        hq = clean_str(g("hq"))
+        code = clean_str(g("code"))
+        key = (month, (code or name).lower(), (hq or "").lower())
+        e = entries.get(key)
+        if e is None:
+            e = entries[key] = {"id": str(uuid.uuid4()), "month": month, "name": name, "code": code,
+                                "designation": clean_str(g("designation")), "hq": hq,
+                                **{n: None for n in REVIEW_NUMBERS}}
+        e["designation"] = e["designation"] or clean_str(g("designation"))
+        for n, v in nums.items():
+            if v is not None:
+                e[n] = (e[n] or 0.0) + v
+    return list(entries.values()), skipped
+
+
+def review_metrics(e: dict) -> dict:
+    """An employee's review: averages per day present, TP deviation % and,
+    when the figures allow, whether they are a low performer and why."""
+    days = e.get("days_present")
+    hours, avg_hours = e.get("hours"), e.get("avg_hours")
+    calls, avg_calls = e.get("calls"), e.get("avg_calls")
+    if avg_hours is None and hours is not None and days:
+        avg_hours = hours / days
+    if hours is None and avg_hours is not None and days:
+        hours = avg_hours * days
+    if avg_calls is None and calls is not None and days:
+        avg_calls = calls / days
+    if calls is None and avg_calls is not None and days:
+        calls = avg_calls * days
+    tp_days = e.get("tp_deviated_days")
+    tp_pct = tp_days / days * 100 if tp_days is not None and days else None
+    ctc, expenses, sales = e.get("ctc"), e.get("expenses"), e.get("sales")
+    cost = (ctc or 0.0) + (expenses or 0.0) if (ctc is not None or expenses is not None) else None
+
+    reasons = []
+    if avg_calls is not None and avg_calls < REVIEW_MIN_AVG_CALLS:
+        reasons.append(f"Avg doctor calls {avg_calls:.1f}/day (below {REVIEW_MIN_AVG_CALLS})")
+    if avg_hours is not None and avg_hours < REVIEW_MIN_AVG_HOURS:
+        reasons.append(f"Avg hours {avg_hours:.1f}/day (below {REVIEW_MIN_AVG_HOURS})")
+    if sales is not None and cost is not None and sales < cost:
+        reasons.append("Sales below CTC + expenses")
+
+    def r(v, n=2):
+        return round(v, n) if v is not None else None
+
+    return {
+        "id": e.get("id"), "month": e.get("month"), "name": e.get("name"), "code": e.get("code"),
+        "designation": e.get("designation"), "hq": e.get("hq"),
+        "sales": r(sales), "ctc": r(ctc), "expenses": r(expenses), "cost": r(cost),
+        "days_present": r(days, 1), "hours": r(hours, 1), "avg_hours": r(avg_hours, 1),
+        "calls": r(calls, 1), "avg_calls": r(avg_calls, 1),
+        "tp_deviated_days": r(tp_days, 1), "tp_deviation_pct": r(tp_pct, 1),
+        "low_performer": bool(reasons), "reasons": reasons,
+    }
+
+
+async def require_review_uploader(user: dict = Depends(require_feature("reviews"))) -> dict:
+    if user["role"] not in ADMIN_ROLES:
+        raise HTTPException(status_code=403, detail="Only Marketing Head / Deputy Head / Chairman can upload reviews")
+    return user
+
+
+@api_router.post("/reviews/upload")
+async def upload_reviews(file: UploadFile = File(...), user: dict = Depends(require_review_uploader)):
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
+    contents = await file.read()
+    try:
+        wb = load_workbook(filename=BytesIO(contents), data_only=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
+    by_month, skipped = {}, []
+    for sn in wb.sheetnames:
+        default_month = parse_sheet_month(sn) or parse_sheet_month(file.filename or "")
+        entries, sk = parse_review_sheet(wb[sn], default_month)
+        skipped.extend({"sheet": sn, **x} for x in sk)
+        for e in entries:
+            by_month.setdefault(e["month"], []).append(e)
+    if not by_month:
+        raise HTTPException(
+            status_code=400,
+            detail="No employee rows found. The sheet needs an Employee Name column and columns such as Sales, "
+                   "Days Present, Hours Worked, Doctor Calls and TP Deviated Days, plus a Month column or a "
+                   "month in the sheet name.",
+        )
+    now = datetime.now(timezone.utc).isoformat()
+    inserted = 0
+    for month, docs in by_month.items():
+        for d in docs:
+            d["created_at"] = now
+            d["uploaded_by"] = user.get("name")
+        # Re-uploading a month replaces it
+        await db.employee_reviews.delete_many({"month": month})
+        await db.employee_reviews.insert_many([dict(d) for d in docs])
+        inserted += len(docs)
+    return {"type": "reviews", "months": sorted(by_month), "inserted_count": inserted,
+            "skipped": skipped, "filename": file.filename}
+
+
+@api_router.get("/reviews")
+async def reviews_report(month: Optional[str] = None, user: dict = Depends(require_feature("reviews"))):
+    """Each employee's review for a month (latest by default), low performers first."""
+    months = sorted(await db.employee_reviews.distinct("month"), reverse=True)
+    month = month or (months[0] if months else None)
+    docs = await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
+    employees = [review_metrics(d) for d in docs]
+    employees.sort(key=lambda x: (not x["low_performer"], (x["name"] or "").lower()))
+
+    def mean(field):
+        vals = [x[field] for x in employees if x[field] is not None]
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    reason_counts = {
+        "calls": sum(1 for x in employees if any(r.startswith("Avg doctor calls") for r in x["reasons"])),
+        "hours": sum(1 for x in employees if any(r.startswith("Avg hours") for r in x["reasons"])),
+        "sales": sum(1 for x in employees if "Sales below CTC + expenses" in x["reasons"]),
+    }
+    sales = [x["sales"] for x in employees if x["sales"] is not None]
+    return {
+        "month": month, "months": months, "employees": employees,
+        "thresholds": {"avg_calls": REVIEW_MIN_AVG_CALLS, "avg_hours": REVIEW_MIN_AVG_HOURS},
+        "summary": {
+            "employees": len(employees),
+            "low_performers": sum(1 for x in employees if x["low_performer"]),
+            "total_sales": round(sum(sales), 2) if sales else None,
+            "avg_calls": mean("avg_calls"), "avg_hours": mean("avg_hours"),
+            "avg_tp_deviation_pct": mean("tp_deviation_pct"),
+            "reason_counts": reason_counts,
+        },
+        "can_upload": user["role"] in ADMIN_ROLES,
+    }
+
+
+@api_router.get("/reviews/template")
+async def reviews_template(user: dict = Depends(require_review_uploader)):
+    """Blank Employee Review sheet with the expected columns and example rows."""
+    from openpyxl import Workbook
+    from fastapi.responses import Response
+    wb = Workbook()
+    ws = wb.active
+    ws.title = utc_today().strftime("%b %Y")
+    ws.append(REVIEW_TEMPLATE_HEADERS)
+    m = utc_today().strftime("%Y-%m")
+    ws.append([m, "Employee name", "KAM", "Indore", 450000, 35000, 12000, 24, 192, 168, 2])
+    ws.append([m, "Employee name", "BM", "Bhopal", 60000, 55000, 15000, 22, 121, 110, 6])
+    for col, width in zip("ABCDEFGHIJK", (10, 22, 14, 14, 12, 12, 12, 13, 13, 13, 16)):
+        ws.column_dimensions[col].width = width
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="employee_review_template.xlsx"'},
     )
 
 
