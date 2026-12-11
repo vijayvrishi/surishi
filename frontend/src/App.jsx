@@ -11,6 +11,7 @@ import Reports from "./pages/Reports";
 import Performance from "./pages/Performance";
 import ProfitLoss from "./pages/ProfitLoss";
 import Profile from "./pages/Profile";
+import Company from "./pages/Company";
 import Users from "./pages/Users";
 import { Loader } from "./components/UI";
 
@@ -97,6 +98,7 @@ function AppRoutes() {
             </PnlRoute>
           }
         />
+        <Route path="/company" element={<Company />} />
         <Route path="/profile" element={<Profile />} />
         <Route
           path="/users"
