@@ -4,7 +4,7 @@ import { api, apiErrorMessage } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { Loader, EmptyState } from "../components/UI";
-import { UploadModal } from "./Tasks";
+import { UploadModal } from "../components/UploadModal";
 
 const TABS = ["Brands", "Territories", "Management", "Growth"];
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };

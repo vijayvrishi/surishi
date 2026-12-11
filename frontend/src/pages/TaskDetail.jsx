@@ -63,7 +63,7 @@ export default function TaskDetail() {
     try {
       await api.delete(`/tasks/${id}`);
       toast.success("Task deleted");
-      navigate("/tasks");
+      navigate("/");
     } catch (e) {
       toast.error(apiErrorMessage(e));
     }

@@ -4,7 +4,7 @@ import { api, apiErrorMessage } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { Loader, EmptyState, StatCard, Modal } from "../components/UI";
-import { UploadModal } from "./Tasks";
+import { UploadModal } from "../components/UploadModal";
 
 const LEVELS = ["hq", "team", "state", "zone"];
 // People and places named on each HQ row, in the order the tables show them

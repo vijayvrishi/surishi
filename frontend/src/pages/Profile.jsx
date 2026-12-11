@@ -5,7 +5,7 @@ import { useAuth, ROLE_LABELS } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 
 export default function Profile() {
-  const { user, isAdmin, isUserManager } = useAuth();
+  const { user, isAdmin, isUserManager, hasFeature } = useAuth();
   const toast = useToast();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -42,7 +42,7 @@ export default function Profile() {
         <div className="card card-pad" style={{ marginBottom: 16 }}>
           <h3>Admin Shortcuts</h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Link className="btn btn-outline btn-sm" to="/tasks?upload=1">Upload Task Sheet</Link>
+            {hasFeature("reviews") && <Link className="btn btn-outline btn-sm" to="/reviews?upload=1">Upload Employee Review</Link>}
             <Link className="btn btn-outline btn-sm" to="/performance">Upload Performance Sheet</Link>
             {isUserManager && <Link className="btn btn-outline btn-sm" to="/users">Manage Users</Link>}
           </div>
