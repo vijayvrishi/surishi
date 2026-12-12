@@ -7,7 +7,7 @@ import { UploadModal } from "../components/UploadModal";
 
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };
 
-function monthLabel(m) {
+export function monthLabel(m) {
   if (!m) return "";
   const [y, mo] = m.split("-");
   return `${MONTH_LABELS[mo] || mo} ${y}`;
@@ -19,7 +19,7 @@ function rupees(v) {
   return `${sign}₹${Math.round(Math.abs(v)).toLocaleString("en-IN")}`;
 }
 
-function rupeesShort(v) {
+export function rupeesShort(v) {
   if (v == null) return "—";
   const a = Math.abs(v);
   const sign = v < 0 ? "-" : "";
@@ -28,7 +28,7 @@ function rupeesShort(v) {
   return rupees(v);
 }
 
-function num(v, suffix = "") {
+export function num(v, suffix = "") {
   return v == null ? "—" : `${v.toLocaleString("en-IN")}${suffix}`;
 }
 
@@ -121,7 +121,7 @@ export default function Reviews() {
               accent={data.summary.low_performers ? "var(--danger)" : "var(--success)"}
               sub={data.summary.employees ? `${Math.round((data.summary.low_performers / data.summary.employees) * 100)}% of employees` : ""}
             />
-            <StatCard label="Total Sales" value={rupeesShort(data.summary.total_sales)} sub={rupees(data.summary.total_sales)} />
+            {data.show_total_sales && <StatCard label="Total Sales" value={rupeesShort(data.summary.total_sales)} sub={rupees(data.summary.total_sales)} />}
             <StatCard label="Avg Doctor Calls / Day" value={num(data.summary.avg_calls)} sub={`Minimum ${t.avg_calls}`} />
             <StatCard label="Avg Hours / Day" value={num(data.summary.avg_hours)} sub={`Minimum ${t.avg_hours}`} />
             <StatCard label="Avg TP Deviation" value={num(data.summary.avg_tp_deviation_pct, "%")} sub="of days present" />
