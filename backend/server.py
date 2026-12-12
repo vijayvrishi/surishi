@@ -2612,10 +2612,11 @@ async def upload_reviews(file: UploadFile = File(...), user: dict = Depends(requ
 @api_router.get("/reviews")
 async def reviews_report(month: Optional[str] = None, user: dict = Depends(require_feature("reviews"))):
     """Each employee's review for a month (latest by default), low performers first."""
-    return {**await review_month(month), "can_upload": user["role"] in ADMIN_ROLES}
+    return {**await review_month(month, user), "can_upload": user["role"] in ADMIN_ROLES}
 
 
-async def review_month(month: Optional[str] = None) -> dict:
+async def review_month(month: Optional[str], user: dict) -> dict:
+    """Total sales is for the chairman only; others get the summary without it."""
     months = sorted(await db.employee_reviews.distinct("month"), reverse=True)
     month = month or (months[0] if months else None)
     docs = await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
@@ -2642,7 +2643,8 @@ async def review_month(month: Optional[str] = None) -> dict:
             "avg_calls": mean("avg_calls"), "avg_hours": mean("avg_hours"),
             "avg_tp_deviation_pct": mean("tp_deviation_pct"),
             "reason_counts": reason_counts,
-        },
+        } | ({} if user.get("role") == "chairman" else {"total_sales": None}),
+        "show_total_sales": user.get("role") == "chairman",
     }
 
 
@@ -2742,9 +2744,10 @@ async def dashboard(user: dict = Depends(require_feature("dashboard"))):
     company = {**COMPANY_PROFILE_DEFAULT, **((profile or {}).get("value") or {})}
     reviews = None  # the latest Employee Review month, for those who can see that feature
     if user.get("role") == "chairman" or "reviews" in await features_for_user(user):
-        rv = await review_month()
+        rv = await review_month(None, user)
         low = [x for x in rv["employees"] if x["low_performer"]]
         reviews = {"month": rv["month"], "summary": rv["summary"], "thresholds": rv["thresholds"],
+                   "show_total_sales": rv["show_total_sales"],
                    "low_performers": low[:5]}
     return {
         "company": {"name": company["name"], "tagline": company["tagline"]},

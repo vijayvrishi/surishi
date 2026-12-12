@@ -121,7 +121,7 @@ export default function Reviews() {
               accent={data.summary.low_performers ? "var(--danger)" : "var(--success)"}
               sub={data.summary.employees ? `${Math.round((data.summary.low_performers / data.summary.employees) * 100)}% of employees` : ""}
             />
-            <StatCard label="Total Sales" value={rupeesShort(data.summary.total_sales)} sub={rupees(data.summary.total_sales)} />
+            {data.show_total_sales && <StatCard label="Total Sales" value={rupeesShort(data.summary.total_sales)} sub={rupees(data.summary.total_sales)} />}
             <StatCard label="Avg Doctor Calls / Day" value={num(data.summary.avg_calls)} sub={`Minimum ${t.avg_calls}`} />
             <StatCard label="Avg Hours / Day" value={num(data.summary.avg_hours)} sub={`Minimum ${t.avg_hours}`} />
             <StatCard label="Avg TP Deviation" value={num(data.summary.avg_tp_deviation_pct, "%")} sub="of days present" />

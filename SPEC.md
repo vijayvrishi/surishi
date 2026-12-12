@@ -139,7 +139,7 @@ frequencies (ongoing / as-scheduled) stay undated.
 ### 3.3 Dashboard
 Header with the company name and tagline (from the company profile) and a
 link to About Surishi. For users with the Employee Review feature: the latest
-review month's summary (employees, low performers, total sales, average doctor
+review month's summary (employees, low performers, total sales (chairman only), average doctor
 calls and hours per day against the minimums, average TP deviation) and up to
 5 low performers with their reasons, linking to `/reviews`. Below that, when
 any tasks exist: current-month task KPIs, sales collected vs target, today's
@@ -287,7 +287,9 @@ filter and search.
 
 Access: the "Employee Review" feature in the Feature Access matrix (off by
 default). Of those who can see it, admins (chairman, marketing head, deputy
-head) upload the sheet and download the template.
+head) upload the sheet and download the template. The total-sales figure
+(page summary and dashboard) is shown to the chairman only; the API leaves it
+out for everyone else.
 
 ### 3.10 About Surishi (company profile)
 

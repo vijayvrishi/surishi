@@ -117,7 +117,7 @@ function ReviewOverview({ reviews }) {
         <StatCard label="Employees" value={num(s.employees)} />
         <StatCard label="Low Performers" value={num(s.low_performers)} accent={s.low_performers ? "var(--danger)" : "var(--success)"}
           sub={s.employees ? `${Math.round((s.low_performers / s.employees) * 100)}% of team` : undefined} />
-        <StatCard label="Total Sales" value={rupeesShort(s.total_sales)} accent="var(--gold-600)" />
+        {reviews.show_total_sales && <StatCard label="Total Sales" value={rupeesShort(s.total_sales)} accent="var(--gold-600)" />}
         <StatCard label="Avg Doctor Calls / Day" value={num(s.avg_calls)} sub={`Minimum ${t.avg_calls}`}
           accent={s.avg_calls != null && s.avg_calls < t.avg_calls ? "var(--danger)" : undefined} />
         <StatCard label="Avg Hours / Day" value={num(s.avg_hours)} sub={`Minimum ${t.avg_hours}`}

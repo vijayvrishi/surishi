@@ -254,3 +254,24 @@ class TestDashboard:
     def test_no_reviews_uploaded_yet(self, api):
         d = api.get("/api/dashboard", headers=api.add_user("chairman")).json()
         assert d["reviews"]["month"] is None and d["reviews"]["low_performers"] == []
+
+
+class TestTotalSalesChairmanOnly:
+    def test_chairman_sees_total(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_wb(ROWS))
+        r = api.get("/api/reviews", headers=head).json()
+        assert r["show_total_sales"] is True and r["summary"]["total_sales"] == 810000
+        d = api.get("/api/dashboard", headers=head).json()["reviews"]
+        assert d["show_total_sales"] is True and d["summary"]["total_sales"] == 810000
+
+    @pytest.mark.parametrize("role", ["marketing_head", "ceo", "agm"])
+    def test_others_do_not(self, api, role):
+        upload(api, api.add_user("chairman"), make_wb(ROWS))
+        api.grant(role, ["dashboard", "reviews"])
+        hdr = api.add_user(role)
+        r = api.get("/api/reviews", headers=hdr).json()
+        assert r["show_total_sales"] is False and r["summary"]["total_sales"] is None
+        assert r["summary"]["employees"] == 3  # the rest of the summary is still there
+        d = api.get("/api/dashboard", headers=hdr).json()["reviews"]
+        assert d["show_total_sales"] is False and d["summary"]["total_sales"] is None
