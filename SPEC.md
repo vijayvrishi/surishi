@@ -137,9 +137,13 @@ frequencies (ongoing / as-scheduled) stay undated.
   screen exposes this as a "Replace existing task sheet" checkbox.
 
 ### 3.3 Dashboard
-Current-month KPIs (total/completed/in-progress/pending/overdue/completion %),
-sales collected vs target progress, today's focus list (due today + open daily
-tasks), 5 most recent tasks, admin quick actions.
+Header with the company name and tagline (from the company profile) and a
+link to About Surishi. For users with the Employee Review feature: the latest
+review month's summary (employees, low performers, total sales, average doctor
+calls and hours per day against the minimums, average TP deviation) and up to
+5 low performers with their reasons, linking to `/reviews`. Below that, when
+any tasks exist: current-month task KPIs, sales collected vs target, today's
+focus list and the 5 most recent tasks.
 
 ### 3.4 Reports
 - Periods: week / month / quarter (UTC-based ranges).

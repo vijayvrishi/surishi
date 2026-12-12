@@ -7,7 +7,7 @@ import { UploadModal } from "../components/UploadModal";
 
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };
 
-function monthLabel(m) {
+export function monthLabel(m) {
   if (!m) return "";
   const [y, mo] = m.split("-");
   return `${MONTH_LABELS[mo] || mo} ${y}`;
@@ -19,7 +19,7 @@ function rupees(v) {
   return `${sign}₹${Math.round(Math.abs(v)).toLocaleString("en-IN")}`;
 }
 
-function rupeesShort(v) {
+export function rupeesShort(v) {
   if (v == null) return "—";
   const a = Math.abs(v);
   const sign = v < 0 ? "-" : "";
@@ -28,7 +28,7 @@ function rupeesShort(v) {
   return rupees(v);
 }
 
-function num(v, suffix = "") {
+export function num(v, suffix = "") {
   return v == null ? "—" : `${v.toLocaleString("en-IN")}${suffix}`;
 }
 
