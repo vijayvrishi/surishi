@@ -249,7 +249,7 @@ class TestEndpoints:
         assert data["month"] == "2026-09"
         assert data["cogs_rate"] == 0.4
         assert data["company"]["profit"] == 1320000 - (220000 + 53000 + 640000)
-        assert {lvl: len(rows) for lvl, rows in data["levels"].items()} == {"hq": 4, "team": 3, "state": 2, "zone": 2}
+        assert {lvl: len(rows) for lvl, rows in data["levels"].items()} == {"hq": 4, "team": 3, "state": 2, "zone": 2, "employee": 0}
 
     def test_reupload_replaces_month(self, api):
         head = api.add_user("chairman")
@@ -291,7 +291,7 @@ class TestEndpoints:
         data = r.json()
         assert data["full"] is False
         assert data["company"] is None
-        assert set(data["levels"]) == {"hq", "team", "state", "zone"}
+        assert set(data["levels"]) == {"hq", "team", "state", "zone", "employee"}
         indore = next(x for x in data["levels"]["hq"] if x["name"] == "Indore")
         assert indore["profit"] == 145000
         assert indore["team"] == "Rahul (BM)"
@@ -379,8 +379,8 @@ class TestOverheadEndpoints:
         assert c["profit"] == hq_profit - 480000
         assert c["margin_pct"] == round(c["profit"] / 1320000 * 100, 1)
         # HQ and the other levels are untouched: their profits still add up to the HQ profit
-        for rows in data["levels"].values():
-            assert round(sum(x["profit"] for x in rows), 2) == hq_profit
+        for lvl in server.PNL_LEVELS:
+            assert round(sum(x["profit"] for x in data["levels"][lvl]), 2) == hq_profit
 
     def test_typed_in_overheads_and_reupload_without_them_keeps_them(self, api):
         head = api.add_user("chairman")
@@ -557,3 +557,51 @@ class TestAdminStaff:
         assert server.parse_pnl_sheet(wb["Admin Staff"], None) == ([], [], {})
         entries, _, _ = server.parse_pnl_sheet(wb.active, None)
         assert entries[0]["kam"] == "KAM name" and entries[0]["gm"] == "GM name"
+
+
+class TestEmployeePnl:
+    """Employee-wise P&L, from the month's Employee Review sheet."""
+
+    REVIEW_HEADERS = ["Month", "Employee Name", "Designation", "HQ", "Sales", "Collection", "CTC", "Expenses"]
+    REVIEW_ROWS = [
+        ["2026-09", "Kiran", "KAM", "Indore", 450000, 400000, 35000, 12000],  # 400000 - (35000+12000+180000)
+        ["2026-09", "Ravi", "BM", "Nagpur", 60000, None, 55000, 15000],        # no collection: income = sales
+    ]
+
+    def upload_reviews(self, api, head):
+        wb, ws = make_sheet(self.REVIEW_ROWS, headers=self.REVIEW_HEADERS)
+        r = api.post("/api/reviews/upload", headers=head, files={"file": (
+            "reviews.xlsx", xlsx_bytes(wb), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+        assert r.status_code == 200, r.text
+
+    def test_chairman_sees_each_employee(self, api):
+        head = api.add_user("chairman")
+        self.upload_reviews(api, head)
+        data = api.get("/api/pnl?month=2026-09", headers=head).json()
+        assert data["level_labels"]["employee"] == "Employee"
+        emp = data["levels"]["employee"]
+        assert [e["name"] for e in emp] == ["Kiran", "Ravi"]  # most profitable first
+        kiran, ravi = emp
+        assert kiran["profit"] == 400000 - (35000 + 12000 + 450000 * 0.4) and kiran["income_from_sales"] is False
+        assert (kiran["hq"], kiran["designation"], kiran["cogs"]) == ("Indore", "KAM", 180000)
+        assert kiran["margin_pct"] == round(kiran["profit"] / 400000 * 100, 1)
+        assert ravi["collection"] == 60000 and ravi["income_from_sales"] is True
+        assert ravi["profit"] == 60000 - (55000 + 15000 + 24000)
+        assert "2026-09" in api.get("/api/pnl/months", headers=head).json()["months"]
+
+    def test_employee_rows_do_not_change_company_total(self, api):
+        head = api.add_user("chairman")
+        upload(api, head, make_sheet(ROWS)[0])
+        before = api.get("/api/pnl?month=2026-09", headers=head).json()["company"]["profit"]
+        self.upload_reviews(api, head)
+        after = api.get("/api/pnl?month=2026-09", headers=head).json()
+        assert after["company"]["profit"] == before and len(after["levels"]["employee"]) == 2
+
+    @pytest.mark.parametrize("role", sorted(server.PNL_LIMITED_ROLES))
+    def test_limited_roles_see_employee_profit_only(self, api, role):
+        self.upload_reviews(api, api.add_user("chairman"))
+        emp = api.get("/api/pnl?month=2026-09", headers=api.add_user(role)).json()["levels"]["employee"]
+        assert set(emp[0]) == {"name", "designation", "hq", "profit"}
+
+    def test_others_refused(self, api):
+        assert api.get("/api/pnl", headers=api.add_user("kam")).status_code == 403

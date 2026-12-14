@@ -1826,7 +1826,10 @@ PNL_LIMITED_ROLES = {"ceo", "general_manager", "marketing_head"}
 PNL_NAME_FIELDS = ("kam", "team", "agm", "gm", "state", "zone")
 PNL_LIMITED_FIELDS = ("name", "hq_count", "profit") + PNL_NAME_FIELDS
 PNL_LEVELS = ["hq", "team", "state", "zone"]
-PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone"}
+PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone",
+                    "employee": "Employee"}
+# What the CEO / GM / marketing head see of an employee's P&L
+PNL_EMPLOYEE_LIMITED_FIELDS = ("name", "designation", "hq", "profit")
 PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
 # Company-level overheads, added to the company total's expenditure only
 PNL_OVERHEADS = ("admin_ctc", "admin_expenses", "marketing_expenses")
@@ -2087,6 +2090,25 @@ def pnl_rollup(entries: List[dict], key: Optional[str]) -> List[dict]:
     return out
 
 
+def pnl_employees(reviews: List[dict]) -> List[dict]:
+    """Each employee's P&L from the month's Employee Review sheet, worked out
+    the same way as an HQ's: collection - (CTC + expenses + COGS on sales).
+    An employee with no Collection figure is measured on sales instead
+    (`income_from_sales`). Employees with no money figures at all are left out."""
+    out = []
+    for e in reviews:
+        if all(e.get(a) is None for a in ("sales", "collection", "ctc", "expenses")):
+            continue
+        sales = e.get("sales") or 0.0
+        from_sales = e.get("collection") is None
+        income = sales if from_sales else e["collection"]
+        out.append({"name": e.get("name") or "—", "designation": e.get("designation"), "hq": e.get("hq"),
+                    **pnl_figures(e.get("ctc") or 0.0, e.get("expenses") or 0.0, sales, income),
+                    "income_from_sales": from_sales})
+    out.sort(key=lambda r: -r["profit"])
+    return out
+
+
 async def require_pnl_viewer(user: dict = Depends(get_current_user)) -> dict:
     if user.get("role") not in USER_MANAGER_ROLES | PNL_LIMITED_ROLES:
         raise HTTPException(status_code=403, detail="Your role does not have access to Profit & Loss")
@@ -2208,7 +2230,7 @@ async def set_pnl_overheads(body: PnlOverheadsUpdate, user: dict = Depends(requi
 async def pnl_all_months(with_overheads: bool) -> List[str]:
     """Months with P&L data. Only the chairman sees the company total, so only
     for them does a month with just overheads count."""
-    months = set(await db.pnl_entries.distinct("month"))
+    months = set(await db.pnl_entries.distinct("month")) | set(await db.employee_reviews.distinct("month"))
     if with_overheads:
         months |= set(await db.pnl_overheads.distinct("month"))
     return sorted(months, reverse=True)
@@ -2233,8 +2255,12 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
             "overhead_labels": PNL_OVERHEAD_LABELS, "full": full}
     entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
     overheads = await db.pnl_overheads.find_one({"month": month}, {"_id": 0}) if month else None
+    employees = pnl_employees(await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)) if month else []
+    if not full:
+        employees = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in employees]
     if not entries and not (full and overheads):
-        return {**base, "company": None, "levels": {lvl: [] for lvl in PNL_LEVELS}, "sales_from_territory": []}
+        return {**base, "company": None, "levels": {**{lvl: [] for lvl in PNL_LEVELS}, "employee": employees},
+                "sales_from_territory": []}
 
     sales_from_territory = []
     if any(e.get("sales") is None for e in entries):
@@ -2255,11 +2281,11 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
     levels = {lvl: pnl_rollup(entries, lvl) for lvl in PNL_LEVELS}
     if not full:
         return {**base, "company": None, "sales_from_territory": [],
-                "levels": {lvl: [{k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows]
-                           for lvl, rows in levels.items()}}
+                "levels": {**{lvl: [{k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows]
+                              for lvl, rows in levels.items()}, "employee": employees}}
     company = pnl_company(entries, overheads)
     return {**base, "company": company,
-            "levels": levels, "sales_from_territory": sorted(sales_from_territory)}
+            "levels": {**levels, "employee": employees}, "sales_from_territory": sorted(sales_from_territory)}
 
 
 @api_router.get("/pnl/template")
@@ -2427,9 +2453,9 @@ async def delete_company_brochure(user: dict = Depends(require_user_manager)):
 # matrix ("reviews", off by default); admins with access upload the sheet.
 REVIEW_MIN_AVG_CALLS = 6
 REVIEW_MIN_AVG_HOURS = 6
-REVIEW_NUMBERS = ("sales", "ctc", "expenses", "days_present", "hours", "avg_hours",
+REVIEW_NUMBERS = ("sales", "collection", "ctc", "expenses", "days_present", "hours", "avg_hours",
                   "calls", "avg_calls", "tp_deviated_days")
-REVIEW_TEMPLATE_HEADERS = ["Month", "Employee Name", "Designation", "HQ", "Sales", "CTC", "Expenses",
+REVIEW_TEMPLATE_HEADERS = ["Month", "Employee Name", "Designation", "HQ", "Sales", "Collection", "CTC", "Expenses",
                            "Days Present", "Hours Worked", "Doctor Calls", "TP Deviated Days"]
 
 
@@ -2459,6 +2485,8 @@ def review_field(header) -> Optional[str]:
         return "days_present"
     if "target" in s or "%" in raw or "achiev" in s:
         return None
+    if "collect" in s:
+        return "collection"
     if "sale" in s:
         return "sales"
     if "ctc" in s or "salar" in s:
@@ -2658,8 +2686,8 @@ async def reviews_template(user: dict = Depends(require_review_uploader)):
     ws.title = utc_today().strftime("%b %Y")
     ws.append(REVIEW_TEMPLATE_HEADERS)
     m = utc_today().strftime("%Y-%m")
-    ws.append([m, "Employee name", "KAM", "Indore", 450000, 35000, 12000, 24, 192, 168, 2])
-    ws.append([m, "Employee name", "BM", "Bhopal", 60000, 55000, 15000, 22, 121, 110, 6])
+    ws.append([m, "Employee name", "KAM", "Indore", 450000, 420000, 35000, 12000, 24, 192, 168, 2])
+    ws.append([m, "Employee name", "BM", "Bhopal", 60000, 50000, 55000, 15000, 22, 121, 110, 6])
     for col, width in zip("ABCDEFGHIJK", (10, 22, 14, 14, 12, 12, 12, 13, 13, 13, 16)):
         ws.column_dimensions[col].width = width
     buf = BytesIO()

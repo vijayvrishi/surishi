@@ -246,9 +246,17 @@ are typed in by the chairman on the screen ("Edit Admin Staff & Costs",
 per month, with the staff list, in `pnl_overheads`. An
 upload replaces a month's overheads only if it has those columns.
 
+**Employee P&L.** The Employee tab works out each employee's P&L from that
+month's Employee Review sheet (§3.9), the same way as an HQ's: collection −
+(CTC + expenses + COGS at 40% of sales). An employee with no Collection
+figure is measured on sales instead, and the screen marks it (*). Employees
+with no sales, collection, CTC or expense figures are left out. These rows
+are separate from the HQ sheet, so they do not change the company total. A
+month with only an Employee Review sheet still appears in the P&L month list.
+
 Screen (`/pnl`): month chips, company KPI cards (including admin CTC, admin
 expenses and marketing expenses), then HQ / BM-ABM Team /
-State / AGM Zone tabs, each with a profit/loss bar chart (losses in red) and a
+State / AGM Zone / Employee tabs, each with a profit/loss bar chart (losses in red) and a
 table of collection, expenditure, profit, margin, CTC, expenses, sales and
 COGS, most profitable first.
 
@@ -257,12 +265,12 @@ Access (fixed in code, not part of the Feature Access matrix):
 | Role | Sees |
 |---|---|
 | Chairman | Everything: company total and every figure at every level; uploads the sheet and downloads the template |
-| CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state and AGM zone — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
+| CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state, AGM zone and employee (with designation and HQ) — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
 | Everyone else | Nothing — the menu item is hidden and the P&L API returns 403 |
 
 ### 3.9 Employee Review
 Monthly review of each employee, from an uploaded Excel sheet (one row per
-employee): Month, Employee Name, Designation, HQ, Sales, CTC, Expenses, Days
+employee): Month, Employee Name, Designation, HQ, Sales, Collection, CTC, Expenses, Days
 Present, Hours Worked, Doctor Calls, TP Deviated Days. Average columns (Avg
 Hours, Avg Calls) may be given instead of totals; an Employee Code column is
 optional. Headers are matched flexibly ("No. of Dr. Calls", "No. of days TP

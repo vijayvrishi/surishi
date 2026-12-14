@@ -6,10 +6,12 @@ import { useToast } from "../context/ToastContext";
 import { Loader, EmptyState, StatCard, Modal } from "../components/UI";
 import { UploadModal } from "../components/UploadModal";
 
-const LEVELS = ["hq", "team", "state", "zone"];
+const LEVELS = ["hq", "team", "state", "zone", "employee"];
 // People and places named on each HQ row, in the order the tables show them
 const NAME_FIELDS = ["kam", "team", "agm", "gm", "state", "zone"];
-const contextLabels = { kam: "KAM", team: "BM / ABM", agm: "AGM", gm: "General Manager", state: "State", zone: "AGM Zone" };
+const contextLabels = { kam: "KAM", team: "BM / ABM", agm: "AGM", gm: "General Manager", state: "State", zone: "AGM Zone",
+  designation: "Designation", hq: "HQ" };
+const EMPLOYEE_FIELDS = ["designation", "hq"];
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };
 
 function monthLabel(m) {
@@ -357,11 +359,16 @@ function AdminStaff({ staff, fromStaff }) {
 
 // full = false: profit/loss amount only (no company total, margin, salaries or sales)
 function LevelView({ level, label, rows, full }) {
-  if (!rows || rows.length === 0) return <EmptyState text="No data for this month." />;
+  const isEmployee = level === "employee";
+  if (!rows || rows.length === 0)
+    return <EmptyState text={isEmployee
+      ? "No employee figures for this month. Upload the Employee Review sheet with each employee's Sales, Collection, CTC and Expenses to see their P&L."
+      : "No data for this month."} />;
   const chartRows = rows.slice(0, 25).map((r) => ({ name: r.name, profit: Math.round(r.profit) }));
   const losses = rows.filter((r) => r.profit < 0).length;
   // Show where each group sits in the hierarchy (e.g. an HQ's team, state and zone)
-  const context = NAME_FIELDS.filter((f) => f !== level && rows.some((r) => r[f]));
+  const context = (isEmployee ? EMPLOYEE_FIELDS : NAME_FIELDS).filter((f) => f !== level && rows.some((r) => r[f]));
+  const fromSales = isEmployee ? rows.filter((r) => r.income_from_sales).length : 0;
 
   return (
     <div className="card card-pad">
@@ -396,7 +403,7 @@ function LevelView({ level, label, rows, full }) {
             <tr>
               <th>{label}</th>
               {context.map((f) => <th key={f}>{contextLabels[f]}</th>)}
-              {level !== "hq" && <th>HQs</th>}
+              {level !== "hq" && !isEmployee && <th>HQs</th>}
               {full && <th>Collection</th>}
               {full && <th>Expenditure</th>}
               <th>Profit / Loss</th>
@@ -413,11 +420,11 @@ function LevelView({ level, label, rows, full }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.name}>
+              <tr key={`${r.name}|${r.hq || ""}`}>
                 <td style={{ fontWeight: 600 }}>{r.name}</td>
                 {context.map((f) => <td key={f}>{r[f] || "—"}</td>)}
-                {level !== "hq" && <td>{r.hq_count}</td>}
-                {full && <td>{rupees(r.collection)}</td>}
+                {level !== "hq" && !isEmployee && <td>{r.hq_count}</td>}
+                {full && <td>{rupees(r.collection)}{r.income_from_sales ? " *" : ""}</td>}
                 {full && <td>{rupees(r.expenditure)}</td>}
                 <td style={{ fontWeight: 700, color: profitColor(r.profit) }}>{rupees(r.profit)}</td>
                 {full && <td>{r.margin_pct != null ? `${r.margin_pct}%` : "—"}</td>}
@@ -434,6 +441,12 @@ function LevelView({ level, label, rows, full }) {
           </tbody>
         </table>
       </div>
+      {isEmployee && (
+        <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginTop: 10 }}>
+          From this month's Employee Review sheet: collection − (CTC + expenses + COGS on sales).
+          {full && fromSales > 0 && " * No collection figure given, so sales is used as income."}
+        </div>
+      )}
     </div>
   );
 }
