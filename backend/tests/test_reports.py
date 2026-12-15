@@ -88,7 +88,8 @@ def add_meeting(api, points):
 class TestFeatureAccess:
     def test_matrix_covers_every_page(self, api):
         data = api.get("/api/admin/permissions", headers=api.chair).json()
-        assert data["features"] == ["dashboard", "reviews", "performance", "reports", "pnl", "meetings", "company"]
+        assert data["features"] == ["dashboard", "reviews", "my_review", "performance", "reports", "pnl", "meetings",
+                                    "company"]
         assert data["labels"]["meetings"] == "Review Meetings" and data["labels"]["company"] == "About Surishi"
         assert data["allowed_roles"]["meetings"] == ["ceo", "hr"]
         assert data["allowed_roles"]["company"] is None
@@ -98,14 +99,14 @@ class TestFeatureAccess:
         assert {"pnl", "meetings", "company"} <= set(perms["ceo"])
         assert "pnl" in perms["general_manager"] and "meetings" not in perms["general_manager"]
         assert "meetings" in perms["hr"] and "pnl" not in perms["hr"]
-        assert perms["kam"] == ["dashboard", "performance", "reports", "company"]
+        assert perms["kam"] == ["dashboard", "my_review", "performance", "reports", "company"]
 
     def test_a_matrix_saved_before_keeps_new_pages_at_default(self, api):
         asyncio.run(api.db.app_meta.insert_one({"key": "feature_permissions",
                                                 "value": {"ceo": ["dashboard"], "kam": ["performance"]}}))
         perms = api.get("/api/admin/permissions", headers=api.chair).json()["permissions"]
         assert perms["ceo"] == ["dashboard", "pnl", "meetings", "company"]
-        assert perms["kam"] == ["performance", "company"]
+        assert perms["kam"] == ["my_review", "performance", "company"]
 
     def test_limited_pages_cannot_be_given_to_other_roles(self, api):
         perms = set_perms(api, {"kam": ["dashboard", "pnl", "meetings"], "hr": ["pnl", "meetings"]})
@@ -156,7 +157,7 @@ class TestReport:
         assert (indore["sales"], indore["cost"]) == (510000, 117000)
         assert indore["sales_to_cost_pct"] == 435.9
         assert [r["name"] for r in d["by_designation"]] == ["KAM", "BM"]
-        assert [e["name"] for e in d["low_performers"]] == ["Meena", "Ravi"]
+        assert [e["name"] for e in d["low_performers"]] == ["Ravi", "Meena"]  # lowest score first
         assert [t["month"] for t in d["trend"]] == ["2026-08", "2026-09"]
         assert d["trend"][0]["sales"] == 400000
         # Employee P&L: collection - (CTC + expenses + 40% of sales)

@@ -71,6 +71,7 @@ export default function Users() {
       <h1>Users &amp; Access</h1>
 
       <FeatureAccessCard />
+      <ReviewRulesCard />
 
       {pendingUsers.length > 0 && (
         <div className="card card-pad" style={{ marginBottom: 16, borderLeft: "4px solid var(--brand-700)" }}>
@@ -341,7 +342,8 @@ function FeatureAccessCard() {
       <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
         Choose which pages each role can see. Chairman always has full access; Profile is always visible.
         Profit &amp; Loss can only be given to the CEO, General Manager and Marketing Head, and Review Meetings
-        only to the CEO and HR (shown as —). Reports also need Employee Review switched on.
+        only to the CEO and HR (shown as —). Reports also need Employee Review switched on. My Scorecard
+        lets field staff (KAM, BM, AGM, PE, GM) see their own review only.
       </p>
       <div className="scroll-x">
         <table className="data-table">
@@ -380,6 +382,92 @@ function FeatureAccessCard() {
       </div>
       <button className="btn btn-primary" style={{ marginTop: 14 }} onClick={save} disabled={busy}>
         {busy ? "Saving…" : "Save Feature Access"}
+      </button>
+    </div>
+  );
+}
+
+const RULE_FIELDS = [
+  ["avg_calls", "Doctor calls / day"],
+  ["avg_hours", "Hours / day"],
+  ["achievement", "Target achieved %"],
+];
+
+// Employee Review minimums: one default, plus optional overrides per designation
+function ReviewRulesCard() {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [def, setDef] = useState({});
+  const [by, setBy] = useState({});
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.get("/reviews/rules").then((res) => {
+      setData(res.data);
+      setDef(res.data.default);
+      setBy(res.data.by_designation || {});
+    }).catch(() => setData(null)); // no Employee Review yet: card stays hidden
+  }, []);
+
+  function setOver(key, field, value) {
+    setBy((b) => ({ ...b, [key]: { ...(b[key] || {}), [field]: value === "" ? null : Number(value) } }));
+  }
+
+  async function save() {
+    setBusy(true);
+    try {
+      const res = await api.put("/reviews/rules", { default: def, by_designation: by });
+      setDef(res.data.default);
+      setBy(res.data.by_designation || {});
+      toast.success("Review minimums saved");
+    } catch (e) {
+      toast.error(apiErrorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!data) return null;
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16, borderLeft: "4px solid var(--gold-600)" }}>
+      <h3>Employee Review Minimums</h3>
+      <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
+        Below any of these an employee is a low performer (sales below their own CTC + expenses always counts).
+        Leave a designation's box empty to use the default. Target achieved % counts once the month's territory
+        sheet is complete.
+      </p>
+      <div className="scroll-x">
+        <table className="data-table">
+          <thead>
+            <tr><th>Designation</th>{RULE_FIELDS.map(([k, l]) => <th key={k}>{l}</th>)}</tr>
+          </thead>
+          <tbody>
+            <tr style={{ background: "var(--ink-100)" }}>
+              <td style={{ fontWeight: 700 }}>Default (everyone)</td>
+              {RULE_FIELDS.map(([k]) => (
+                <td key={k}>
+                  <input className="input" type="number" min="0" max={data.limits[k]} step="0.5" style={{ width: 90 }}
+                    value={def[k] ?? ""} onChange={(e) => setDef((d) => ({ ...d, [k]: e.target.value === "" ? null : Number(e.target.value) }))} />
+                </td>
+              ))}
+            </tr>
+            {data.designations.map((d) => (
+              <tr key={d.key}>
+                <td style={{ fontWeight: 600 }}>{d.label}</td>
+                {RULE_FIELDS.map(([k]) => (
+                  <td key={k}>
+                    <input className="input" type="number" min="0" max={data.limits[k]} step="0.5" style={{ width: 90 }}
+                      placeholder={String(def[k] ?? "")} value={by[d.key]?.[k] ?? ""} onChange={(e) => setOver(d.key, k, e.target.value)} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {data.designations.length === 0 && <div style={{ fontSize: 13, color: "var(--ink-500)" }}>Designations appear here once an Employee Review sheet is uploaded.</div>}
+      <button className="btn btn-primary btn-sm" style={{ marginTop: 12 }} onClick={save} disabled={busy}>
+        {busy ? "Saving…" : "Save Minimums"}
       </button>
     </div>
   );

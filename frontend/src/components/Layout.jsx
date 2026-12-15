@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 const NAV_ITEMS = [
   { to: "/", label: "Dashboard", icon: "📊", end: true, feature: "dashboard" },
   { to: "/reviews", label: "Employee Review", icon: "🧑‍💼", feature: "reviews" },
+  // Field staff's own review (the chairman sees everyone's in Employee Review)
+  { to: "/my-review", label: "My Scorecard", icon: "🎯", feature: "my_review", hideFor: "chairman" },
   { to: "/performance", label: "Performance", icon: "📈", feature: "performance" },
   // Reports are built from Employee Review, so they need both switched on
   { to: "/reports", label: "Reports", icon: "📄", feature: "reports", needs: "reviews" },
@@ -51,7 +53,7 @@ export default function Layout() {
   }
 
   const visibleNav = NAV_ITEMS.filter(
-    (it) => (!it.feature || hasFeature(it.feature)) && (!it.needs || hasFeature(it.needs))
+    (it) => (!it.feature || hasFeature(it.feature)) && (!it.needs || hasFeature(it.needs)) && it.hideFor !== user?.role
   );
   const items = [
     ...visibleNav,
