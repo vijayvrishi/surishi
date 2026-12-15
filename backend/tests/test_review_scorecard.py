@@ -111,10 +111,16 @@ def test_score_weights_and_missing_parts():
             "tp_deviation_pct": 10, "sales": 50, "cost": 100}
     score, parts = server.review_score(full, rule)
     assert parts == {"achievement": 50, "calls": 100, "hours": 50, "tp": 90, "cost": 50}
-    assert score == round((40 * 50 + 20 * 100 + 15 * 50 + 15 * 90 + 10 * 50) / 100)
+    w = server.REVIEW_SCORE_WEIGHTS
+
+    def expect(p):
+        return round(sum(w[k] * v for k, v in p.items()) / sum(w[k] for k in p))
+    assert score == expect(parts)  # no meeting notes: that part is left out
     # achievement of a month still running is left out and the rest re-weighted
     score2, parts2 = server.review_score({**full, "perf_complete": False}, rule)
-    assert "achievement" not in parts2 and score2 == round((20 * 100 + 15 * 50 + 15 * 90 + 10 * 50) / 60)
+    assert "achievement" not in parts2 and score2 == expect(parts2)
+    score3, parts3 = server.review_score({**full, "meeting_score": 20}, rule)
+    assert parts3["meeting"] == 20 and score3 == expect(parts3) < score
     assert server.review_score({}, rule) == (None, {})
     assert [server.score_grade(s) for s in (90, 75, 55, 10, None)] == ["A", "B", "C", "D", None]
 
@@ -282,3 +288,71 @@ def test_my_scorecard_unmatched_and_not_for_office_roles(api):
     assert api.get("/api/reviews/me", headers=other).json() == {"matched": False, "months": [], "name": "Someone Else"}
     hr = api.add_user("hr")
     assert api.get("/api/reviews/me", headers=hr).status_code == 403
+
+
+# ---------------- score weightage ----------------
+
+def test_score_uses_given_weights_and_zero_leaves_a_part_out():
+    rule = dict(server.REVIEW_RULES_DEFAULT)
+    m = {"avg_calls": 3, "avg_hours": 6, "tp_deviation_pct": 0}
+    score, parts = server.review_score(m, rule, {"achievement": 0, "calls": 80, "hours": 20, "tp": 0, "cost": 0})
+    assert parts == {"calls": 50, "hours": 100} and score == round(0.8 * 50 + 0.2 * 100)
+
+
+def test_chairman_sets_weightage(api):
+    upload_reviews(api, OCT)
+    before = by_name(api.get("/api/reviews", headers=api.chair).json())["Meena"]["score"]
+    w = {"achievement": 0, "calls": 100, "hours": 0, "tp": 0, "cost": 0}
+    r = api.put("/api/reviews/rules", headers=api.chair, json={"default": {}, "weights": w})
+    assert r.status_code == 200, r.text
+    assert r.json()["weights"] == {**{k: float(v) for k, v in w.items()}, "meeting": 0.0}
+    data = api.get("/api/reviews", headers=api.chair).json()
+    meena = by_name(data)["Meena"]
+    assert meena["score"] == round(5 / 6 * 100) != before and meena["score_parts"] == {"calls": 83}
+    assert data["score_weights"]["calls"] == 100
+    # saving minimums without weights keeps the saved weightage
+    api.put("/api/reviews/rules", headers=api.chair, json={"default": {"avg_calls": 6}})
+    assert api.get("/api/reviews/rules", headers=api.chair).json()["weights"]["calls"] == 100
+
+
+def test_weightage_must_add_up_to_100_and_is_chairman_only(api):
+    bad = api.put("/api/reviews/rules", headers=api.chair,
+                  json={"default": {}, "weights": {"achievement": 50, "calls": 20}})
+    assert bad.status_code == 400 and "add up to 100" in bad.json()["detail"]
+    head = api.add_user("marketing_head")
+    assert api.put("/api/reviews/rules", headers=head,
+                   json={"default": {}, "weights": dict(server.REVIEW_SCORE_WEIGHTS)}).status_code == 403
+
+
+# ---------------- review meeting criterion ----------------
+
+def test_meeting_score_from_sentiment_and_followups():
+    assert server.meeting_score(None, None) is None
+    assert server.meeting_score([{"sentiment": "positive"}, {"sentiment": "concern"}], None) == 60
+    assert server.meeting_score(None, [{"status": "met"}, {"status": "not_met"}, {"status": "unclear"}]) == 50
+    assert server.meeting_score([{"sentiment": "neutral"}], [{"status": "partly"}]) == 55
+
+
+def test_meetings_count_in_the_score(api):
+    upload_reviews(api, OCT)
+    before = by_name(api.get("/api/reviews", headers=api.chair).json())["Kiran"]
+    assert "meeting" not in before["score_parts"]
+    asyncio.run(api.db.review_meetings.insert_one({
+        "id": "m9", "month": "2026-10", "level": "hq", "name": "Indore", "ai_status": "done",
+        "ai_points": [{"employee": "Kiran", "hq": "Indore", "summary": "", "action_items": [], "concerns": ["x"],
+                       "sentiment": "concern"}]}))
+    kiran = by_name(api.get("/api/reviews", headers=api.chair).json())["Kiran"]
+    assert kiran["score_parts"]["meeting"] == 20 and kiran["score"] < before["score"]
+    # the number shows to anyone with Employee Review; the minutes themselves do not
+    head = api.add_user("marketing_head")
+    perms = api.get("/api/admin/permissions", headers=api.chair).json()["permissions"]
+    perms["marketing_head"] = perms["marketing_head"] + ["reviews"]
+    api.put("/api/admin/permissions", headers=api.chair, json={"permissions": perms})
+    k2 = by_name(api.get("/api/reviews", headers=head).json())["Kiran"]
+    assert k2["score"] == kiran["score"] and "meeting_notes" not in k2
+
+
+def test_saved_weightage_from_before_gives_meetings_zero(api):
+    old = {"achievement": 40, "calls": 20, "hours": 15, "tp": 15, "cost": 10}
+    asyncio.run(api.db.app_meta.insert_one({"key": "review_rules", "value": {"weights": old}}))
+    assert api.get("/api/reviews/rules", headers=api.chair).json()["weights"] == {**old, "meeting": 0}

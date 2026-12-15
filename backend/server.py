@@ -3146,9 +3146,14 @@ REVIEW_RULES_DEFAULT = {"avg_calls": REVIEW_MIN_AVG_CALLS, "avg_hours": REVIEW_M
 REVIEW_RULE_LIMITS = {"avg_calls": 50, "avg_hours": 24, "achievement": 200}
 # The review score out of 100: each part is 0-100, weighted; parts with no
 # figures are left out and the rest re-weighted
-REVIEW_SCORE_WEIGHTS = {"achievement": 40, "calls": 20, "hours": 15, "tp": 15, "cost": 10}
+REVIEW_SCORE_WEIGHTS = {"achievement": 35, "calls": 20, "hours": 15, "tp": 10, "cost": 10, "meeting": 10}
 REVIEW_SCORE_LABELS = {"achievement": "Target achievement", "calls": "Doctor calls", "hours": "Hours",
-                       "tp": "Tour plan kept", "cost": "Sales vs cost"}
+                       "tp": "Tour plan kept", "cost": "Sales vs cost", "meeting": "Review meeting"}
+# The "Review meeting" part: what that month's review meetings said about the
+# employee (positive / neutral / concern) and whether last month's meeting
+# action items were met, as the AI read them; averaged
+MEETING_SENTIMENT_SCORE = {"positive": 100, "neutral": 60, "concern": 20}
+FOLLOWUP_SCORE = {"met": 100, "partly": 50, "not_met": 0}  # "unclear" is not counted
 REVIEW_HISTORY_MONTHS = 6
 
 
@@ -3160,7 +3165,10 @@ async def get_review_rules() -> dict:
     doc = await db.app_meta.find_one({"key": "review_rules"}, {"_id": 0})
     v = (doc or {}).get("value") or {}
     return {"default": {**REVIEW_RULES_DEFAULT, **(v.get("default") or {})},
-            "by_designation": v.get("by_designation") or {}}
+            "by_designation": v.get("by_designation") or {},
+            # a saved weightage from before a criterion existed gives that criterion 0
+            "weights": ({k: (v.get("weights") or {}).get(k, 0) for k in REVIEW_SCORE_WEIGHTS}
+                        if v.get("weights") else dict(REVIEW_SCORE_WEIGHTS))}
 
 
 def rules_for(designation: Optional[str], rules: Optional[dict]) -> dict:
@@ -3174,8 +3182,10 @@ def fmt_min(v) -> str:
     return f"{v:g}"
 
 
-def review_score(m: dict, r: dict):
-    """(score 0-100 or None, {part: 0-100})"""
+def review_score(m: dict, r: dict, weights: Optional[dict] = None):
+    """(score 0-100 or None, {part: 0-100}). Weights are the chairman's (default
+    REVIEW_SCORE_WEIGHTS); a part weighted 0 is left out."""
+    weights = weights or REVIEW_SCORE_WEIGHTS
     parts = {}
     if m.get("achievement_pct") is not None and m.get("perf_complete"):
         parts["achievement"] = min(max(m["achievement_pct"], 0), 100)
@@ -3187,10 +3197,13 @@ def review_score(m: dict, r: dict):
         parts["tp"] = max(0.0, 100 - m["tp_deviation_pct"])
     if m.get("sales") is not None and m.get("cost"):
         parts["cost"] = min(max(m["sales"] / m["cost"], 0), 1) * 100
+    if m.get("meeting_score") is not None:
+        parts["meeting"] = m["meeting_score"]
+    parts = {k: v for k, v in parts.items() if weights.get(k)}
     if not parts:
         return None, {}
-    weight = sum(REVIEW_SCORE_WEIGHTS[k] for k in parts)
-    score = sum(REVIEW_SCORE_WEIGHTS[k] * v for k, v in parts.items()) / weight
+    weight = sum(weights[k] for k in parts)
+    score = sum(weights[k] * v for k, v in parts.items()) / weight
     return round(score), {k: round(v) for k, v in parts.items()}
 
 
@@ -3206,7 +3219,20 @@ def review_key(e: dict) -> str:
     return f"{who}|{letters_key(e.get('hq'))}"
 
 
-def review_metrics(e: dict, rules: Optional[dict] = None, perf: Optional[dict] = None) -> dict:
+def meeting_score(notes: Optional[List[dict]], followups: Optional[List[dict]]) -> Optional[float]:
+    """0-100 from meeting sentiment and last month's action items met, or None."""
+    parts = []
+    sent = [MEETING_SENTIMENT_SCORE[n["sentiment"]] for n in notes or [] if n.get("sentiment") in MEETING_SENTIMENT_SCORE]
+    if sent:
+        parts.append(sum(sent) / len(sent))
+    fu = [FOLLOWUP_SCORE[f["status"]] for f in followups or [] if f.get("status") in FOLLOWUP_SCORE]
+    if fu:
+        parts.append(sum(fu) / len(fu))
+    return round(sum(parts) / len(parts), 1) if parts else None
+
+
+def review_metrics(e: dict, rules: Optional[dict] = None, perf: Optional[dict] = None,
+                   meeting: Optional[float] = None) -> dict:
     """An employee's review: averages per day present, TP deviation %, their
     territory target and achievement (from the Performance territory sheet)
     and, when the figures allow, whether they are a low performer and why,
@@ -3252,11 +3278,11 @@ def review_metrics(e: dict, rules: Optional[dict] = None, perf: Optional[dict] =
         "tp_deviated_days": r(tp_days, 1), "tp_deviation_pct": r(tp_pct, 1),
         "target": r(perf.get("target")), "secondary_sales": r(perf.get("sales")),
         "achievement_pct": r(ach, 1), "perf_week": perf.get("week"), "perf_complete": perf.get("complete"),
-        "region": perf.get("region"),
+        "region": perf.get("region"), "meeting_score": meeting,
         "minimums": rule,
         "low_performer": bool(reasons), "reasons": reasons,
     }
-    out["score"], out["score_parts"] = review_score(out, rule)
+    out["score"], out["score_parts"] = review_score(out, rule, (rules or {}).get("weights"))
     out["grade"] = score_grade(out["score"])
     if reasons and out["grade"] in ("A", "B"):  # below a minimum: graded C at best
         out["grade"] = "C"
@@ -3293,13 +3319,17 @@ async def review_rows(month: Optional[str], rules: Optional[dict] = None) -> Lis
     terr = await db.territory_performance.find({"month": month}, {"_id": 0}).to_list(5000)
     week = current_week(terr)
     idx = territory_index(terr)
+    notes = await meeting_notes_for_month(month)
+    followups = {d["key"]: d.get("followups") for d in await db.review_ai.find(
+        {"month": month}, {"_id": 0, "key": 1, "followups": 1}).to_list(5000)}
     rows = []
     for d in docs:
         t = match_territory(d, idx)
         perf = {"target": t.get("target"), "sales": t.get("sales_total"), "achievement_pct": t.get("achievement_pct"),
                 "week": week + 1 if week is not None else None, "complete": week == 3,
                 "region": t.get("region")} if t else None
-        rows.append(review_metrics(d, rules, perf))
+        rows.append(review_metrics(d, rules, perf, meeting_score(notes.get(name_key(d.get("name"))),
+                                                                 followups.get(review_key(d)))))
     return rows
 
 
@@ -3482,6 +3512,20 @@ async def delete_review_comment(comment_id: str, user: dict = Depends(require_fe
 class ReviewRulesIn(BaseModel):
     default: Dict[str, float]
     by_designation: Dict[str, Dict[str, Optional[float]]] = Field(default_factory=dict)
+    weights: Optional[Dict[str, float]] = None  # score weightage; omitted keeps the saved one
+
+
+def clean_weights(values: dict) -> dict:
+    out = {}
+    for k in REVIEW_SCORE_WEIGHTS:
+        v = values.get(k)
+        v = 0.0 if v is None else float(v)
+        if not (0 <= v <= 100):
+            raise HTTPException(status_code=400, detail=f"{REVIEW_SCORE_LABELS[k]} weightage must be between 0 and 100")
+        out[k] = round(v, 1)
+    if abs(sum(out.values()) - 100) > 0.01:
+        raise HTTPException(status_code=400, detail=f"Weightages must add up to 100 (they add up to {sum(out.values()):g})")
+    return out
 
 
 def clean_rule(values: dict, partial: bool) -> dict:
@@ -3502,6 +3546,7 @@ def clean_rule(values: dict, partial: bool) -> dict:
 async def review_rules(user: dict = Depends(require_feature("reviews"))):
     designations = sorted({d for d in await db.employee_reviews.distinct("designation") if d})
     return {**await get_review_rules(), "built_in": REVIEW_RULES_DEFAULT, "limits": REVIEW_RULE_LIMITS,
+            "weight_labels": REVIEW_SCORE_LABELS, "built_in_weights": REVIEW_SCORE_WEIGHTS,
             "designations": [{"key": designation_key(d), "label": d} for d in designations
                              if designation_key(d)],
             "can_edit": user.get("role") == "chairman"}
@@ -3515,7 +3560,8 @@ async def set_review_rules(body: ReviewRulesIn, user: dict = Depends(require_use
         vals = clean_rule(v or {}, partial=True)
         if key and vals:
             by[key] = vals
-    value = {"default": clean_rule(body.default or {}, partial=False), "by_designation": by}
+    weights = clean_weights(body.weights) if body.weights is not None else (await get_review_rules())["weights"]
+    value = {"default": clean_rule(body.default or {}, partial=False), "by_designation": by, "weights": weights}
     await db.app_meta.update_one(
         {"key": "review_rules"},
         {"$set": {"key": "review_rules", "value": value, "updated_by": user.get("name"),
@@ -3743,7 +3789,7 @@ async def my_review(month: Optional[str] = None, user: dict = Depends(require_fe
     return {"matched": True, "months": mine_months, "month": month,
             "employee": {**{k: me.get(k) for k in keep},
                          "rank": {"designation": rank.get("designation"), "hq": rank.get("hq")}},
-            "score_weights": REVIEW_SCORE_WEIGHTS, "score_labels": REVIEW_SCORE_LABELS,
+            "score_weights": rules["weights"], "score_labels": REVIEW_SCORE_LABELS,
             "remarks": [{k: c.get(k) for k in ("remark", "plan", "author", "author_role", "created_at")}
                         for c in comments]}
 
@@ -3776,7 +3822,7 @@ async def review_month(month: Optional[str], user: dict, history: bool = True) -
         "month": month, "months": months, "employees": employees,
         "thresholds": {**rules["default"]},
         "rules": rules,
-        "score_weights": REVIEW_SCORE_WEIGHTS, "score_labels": REVIEW_SCORE_LABELS,
+        "score_weights": rules["weights"], "score_labels": REVIEW_SCORE_LABELS,
         "summary": {
             "employees": len(employees),
             "low_performers": sum(1 for x in employees if x["low_performer"]),

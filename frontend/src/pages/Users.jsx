@@ -399,6 +399,7 @@ function ReviewRulesCard() {
   const [data, setData] = useState(null);
   const [def, setDef] = useState({});
   const [by, setBy] = useState({});
+  const [weights, setWeights] = useState({});
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -406,6 +407,7 @@ function ReviewRulesCard() {
       setData(res.data);
       setDef(res.data.default);
       setBy(res.data.by_designation || {});
+      setWeights(res.data.weights || {});
     }).catch(() => setData(null)); // no Employee Review yet: card stays hidden
   }, []);
 
@@ -416,10 +418,11 @@ function ReviewRulesCard() {
   async function save() {
     setBusy(true);
     try {
-      const res = await api.put("/reviews/rules", { default: def, by_designation: by });
+      const res = await api.put("/reviews/rules", { default: def, by_designation: by, weights });
       setDef(res.data.default);
       setBy(res.data.by_designation || {});
-      toast.success("Review minimums saved");
+      setWeights(res.data.weights || {});
+      toast.success("Review minimums and weightage saved");
     } catch (e) {
       toast.error(apiErrorMessage(e));
     } finally {
@@ -428,9 +431,38 @@ function ReviewRulesCard() {
   }
 
   if (!data) return null;
+  const total = Object.values(weights).reduce((a, v) => a + (Number(v) || 0), 0);
+  const totalOk = Math.abs(total - 100) < 0.01;
   return (
     <div className="card card-pad" style={{ marginBottom: 16, borderLeft: "4px solid var(--gold-600)" }}>
-      <h3>Employee Review Minimums</h3>
+      <h3>Employee Review Score Weightage</h3>
+      <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
+        How much each criterion counts in an employee's score out of 100. Must add up to 100. Set a criterion to 0
+        to leave it out of the score (it still counts towards low performer if below its minimum).
+        <b> Review meeting</b> scores what that month's review meetings said about the employee (positive 100,
+        neutral 60, concern 20) and whether last month's meeting action items were met (met 100, partly 50,
+        not met 0), averaged; an employee not discussed in any meeting is scored on the other criteria.
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10 }}>
+        {Object.keys(data.built_in_weights).map((k) => (
+          <label key={k} style={{ fontSize: 13, fontWeight: 600 }}>
+            {data.weight_labels[k]}
+            <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}>
+              <input className="input" type="number" min="0" max="100" step="5" style={{ width: 90 }}
+                value={weights[k] ?? ""} onChange={(e) => setWeights((w) => ({ ...w, [k]: e.target.value === "" ? 0 : Number(e.target.value) }))} />
+              <span>%</span>
+            </div>
+          </label>
+        ))}
+      </div>
+      <div style={{ marginTop: 8, fontSize: 13, fontWeight: 700, color: totalOk ? "var(--success)" : "var(--danger)" }}>
+        {totalOk ? "✓" : "✗"} Total {Math.round(total * 10) / 10}%{totalOk ? "" : " — must be 100%"}
+        <button type="button" className="btn btn-outline btn-sm" style={{ marginLeft: 10 }} onClick={() => setWeights({ ...data.built_in_weights })}>
+          Reset to standard
+        </button>
+      </div>
+
+      <h3 style={{ marginTop: 22 }}>Employee Review Minimums</h3>
       <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
         Below any of these an employee is a low performer (sales below their own CTC + expenses always counts).
         Leave a designation's box empty to use the default. Target achieved % counts once the month's territory
@@ -466,8 +498,8 @@ function ReviewRulesCard() {
         </table>
       </div>
       {data.designations.length === 0 && <div style={{ fontSize: 13, color: "var(--ink-500)" }}>Designations appear here once an Employee Review sheet is uploaded.</div>}
-      <button className="btn btn-primary btn-sm" style={{ marginTop: 12 }} onClick={save} disabled={busy}>
-        {busy ? "Saving…" : "Save Minimums"}
+      <button className="btn btn-primary btn-sm" style={{ marginTop: 12 }} onClick={save} disabled={busy || !totalOk}>
+        {busy ? "Saving…" : "Save Weightage & Minimums"}
       </button>
     </div>
   );
