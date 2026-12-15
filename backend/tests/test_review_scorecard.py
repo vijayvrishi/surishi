@@ -282,3 +282,37 @@ def test_my_scorecard_unmatched_and_not_for_office_roles(api):
     assert api.get("/api/reviews/me", headers=other).json() == {"matched": False, "months": [], "name": "Someone Else"}
     hr = api.add_user("hr")
     assert api.get("/api/reviews/me", headers=hr).status_code == 403
+
+
+# ---------------- score weightage ----------------
+
+def test_score_uses_given_weights_and_zero_leaves_a_part_out():
+    rule = dict(server.REVIEW_RULES_DEFAULT)
+    m = {"avg_calls": 3, "avg_hours": 6, "tp_deviation_pct": 0}
+    score, parts = server.review_score(m, rule, {"achievement": 0, "calls": 80, "hours": 20, "tp": 0, "cost": 0})
+    assert parts == {"calls": 50, "hours": 100} and score == round(0.8 * 50 + 0.2 * 100)
+
+
+def test_chairman_sets_weightage(api):
+    upload_reviews(api, OCT)
+    before = by_name(api.get("/api/reviews", headers=api.chair).json())["Meena"]["score"]
+    w = {"achievement": 0, "calls": 100, "hours": 0, "tp": 0, "cost": 0}
+    r = api.put("/api/reviews/rules", headers=api.chair, json={"default": {}, "weights": w})
+    assert r.status_code == 200, r.text
+    assert r.json()["weights"] == {k: float(v) for k, v in w.items()}
+    data = api.get("/api/reviews", headers=api.chair).json()
+    meena = by_name(data)["Meena"]
+    assert meena["score"] == round(5 / 6 * 100) != before and meena["score_parts"] == {"calls": 83}
+    assert data["score_weights"]["calls"] == 100
+    # saving minimums without weights keeps the saved weightage
+    api.put("/api/reviews/rules", headers=api.chair, json={"default": {"avg_calls": 6}})
+    assert api.get("/api/reviews/rules", headers=api.chair).json()["weights"]["calls"] == 100
+
+
+def test_weightage_must_add_up_to_100_and_is_chairman_only(api):
+    bad = api.put("/api/reviews/rules", headers=api.chair,
+                  json={"default": {}, "weights": {"achievement": 50, "calls": 20}})
+    assert bad.status_code == 400 and "add up to 100" in bad.json()["detail"]
+    head = api.add_user("marketing_head")
+    assert api.put("/api/reviews/rules", headers=head,
+                   json={"default": {}, "weights": dict(server.REVIEW_SCORE_WEIGHTS)}).status_code == 403

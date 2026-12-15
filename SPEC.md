@@ -366,8 +366,13 @@ optionally, other minimums for each designation (KAM, BM, ABM, …) on Users &
 Access ("Employee Review Minimums"; `GET/PUT /api/reviews/rules`, stored in
 `app_meta` `review_rules`).
 
-**Score** out of 100: target achievement 40%, doctor calls 20%, hours 15%,
-tour plan kept (100 − TP deviation %) 15%, sales vs cost 10%. Each part is
+**Score** out of 100, weighted by criterion. Standard weightage: target
+achievement 40%, doctor calls 20%, hours 15%, tour plan kept (100 − TP
+deviation %) 15%, sales vs cost 10%. The chairman can change the weightage on
+Users & Access ("Employee Review Score Weightage"; it must add up to 100, and a
+criterion at 0 is left out of the score but still counts towards low
+performer); it is saved with the minimums (`PUT /api/reviews/rules`,
+`weights`) and applies everywhere the score is shown. Each part is
 0–100 (calls and hours against the minimum, capped at 100); parts with no
 figures are left out and the rest re-weighted; achievement counts only once
 the territory month is complete. Grade A 85+, B 70+, C 50+, D below 50; a low

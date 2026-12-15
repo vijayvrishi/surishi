@@ -245,8 +245,8 @@ export default function Reviews() {
               {s.reason_counts.sales} with sales below CTC + expenses · {s.reason_counts.target} below target
             </div>
             <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
-              <b>Score</b> (out of 100): {Object.entries(data.score_weights).map(([k, w]) => `${data.score_labels[k]} ${w}%`).join(" · ")}.
-              Parts with no figures are left out. Grade A 85+, B 70+, C 50+, D below 50; a low performer is graded C at best.
+              <b>Score</b> (out of 100): {Object.entries(data.score_weights).filter(([, w]) => w > 0).map(([k, w]) => `${data.score_labels[k]} ${w}%`).join(" · ")}.
+              Weightage is set by the chairman on Users &amp; Access; parts with no figures are left out. Grade A 85+, B 70+, C 50+, D below 50; a low performer is graded C at best.
             </div>
           </div>
 
