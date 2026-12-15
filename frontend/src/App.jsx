@@ -12,6 +12,7 @@ import Performance from "./pages/Performance";
 import ProfitLoss from "./pages/ProfitLoss";
 import Profile from "./pages/Profile";
 import Company from "./pages/Company";
+import Meetings from "./pages/Meetings";
 import Users from "./pages/Users";
 import { Loader } from "./components/UI";
 
@@ -46,6 +47,13 @@ function PnlRoute({ children }) {
   const { canSeePnl, loading } = useAuth();
   if (loading) return <div className="center-page"><Loader /></div>;
   if (!canSeePnl) return <Navigate to={firstAllowedPath()} replace />;
+  return children;
+}
+
+function MeetingRoute({ children }) {
+  const { canSeeMeetings, loading } = useAuth();
+  if (loading) return <div className="center-page"><Loader /></div>;
+  if (!canSeeMeetings) return <Navigate to={firstAllowedPath()} replace />;
   return children;
 }
 
@@ -99,6 +107,7 @@ function AppRoutes() {
           }
         />
         <Route path="/company" element={<Company />} />
+        <Route path="/meetings" element={<MeetingRoute><Meetings /></MeetingRoute>} />
         <Route path="/profile" element={<Profile />} />
         <Route
           path="/users"
