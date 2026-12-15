@@ -35,6 +35,7 @@ const FEATURE_PATHS = [
   ["reviews", "/reviews"],
   ["performance", "/performance"],
   ["reports", "/reports"],
+  ["company", "/company"],
 ];
 
 function firstAllowedPath(hasFeature) {
@@ -96,7 +97,7 @@ function AppRoutes() {
         <Route path="/reviews" element={<FeatureRoute feature="reviews"><Reviews /></FeatureRoute>} />
         <Route path="/tasks" element={<Navigate to="/reviews" replace />} />
         <Route path="/tasks/:id" element={<TaskRoute><TaskDetail /></TaskRoute>} />
-        <Route path="/reports" element={<FeatureRoute feature="reports"><Reports /></FeatureRoute>} />
+        <Route path="/reports" element={<FeatureRoute feature="reports"><FeatureRoute feature="reviews"><Reports /></FeatureRoute></FeatureRoute>} />
         <Route path="/performance" element={<FeatureRoute feature="performance"><Performance /></FeatureRoute>} />
         <Route
           path="/pnl"
@@ -106,7 +107,7 @@ function AppRoutes() {
             </PnlRoute>
           }
         />
-        <Route path="/company" element={<Company />} />
+        <Route path="/company" element={<FeatureRoute feature="company"><Company /></FeatureRoute>} />
         <Route path="/meetings" element={<MeetingRoute><Meetings /></MeetingRoute>} />
         <Route path="/profile" element={<Profile />} />
         <Route

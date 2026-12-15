@@ -12,8 +12,8 @@ const PNL_ROLES = new Set([...USER_MANAGER_ROLES, "ceo", "general_manager", "mar
 // Roles that post and read review-meeting minutes (and see the AI's notes in Employee Review)
 const MEETING_ROLES = new Set(["chairman", "ceo", "hr"]);
 
-// Used only if the features call fails; Employee Review stays hidden until the server says otherwise
-const ALL_FEATURES = ["dashboard", "performance", "reports"];
+// Used only if the features call fails; Employee Review, P&L and Review Meetings stay hidden until the server says otherwise
+const ALL_FEATURES = ["dashboard", "performance", "reports", "company"];
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
@@ -72,8 +72,9 @@ export function AuthProvider({ children }) {
 
   const isAdmin = !!user && ADMIN_ROLES.has(user.role);
   const isUserManager = !!user && USER_MANAGER_ROLES.has(user.role);
-  const canSeePnl = !!user && PNL_ROLES.has(user.role);
-  const canSeeMeetings = !!user && MEETING_ROLES.has(user.role);
+  // Roles that may have these pages, and only while Feature Access has them on
+  const canSeePnl = !!user && PNL_ROLES.has(user.role) && (user.role === "chairman" || features.includes("pnl"));
+  const canSeeMeetings = !!user && MEETING_ROLES.has(user.role) && (user.role === "chairman" || features.includes("meetings"));
   const canCreateTasks = !!user && TASK_CREATOR_ROLES.has(user.role);
   const hasFeature = useCallback(
     (f) => !user || user.role === "chairman" || features.includes(f),

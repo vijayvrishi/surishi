@@ -6,8 +6,9 @@ const NAV_ITEMS = [
   { to: "/", label: "Dashboard", icon: "📊", end: true, feature: "dashboard" },
   { to: "/reviews", label: "Employee Review", icon: "🧑‍💼", feature: "reviews" },
   { to: "/performance", label: "Performance", icon: "📈", feature: "performance" },
-  { to: "/reports", label: "Reports", icon: "📄", feature: "reports" },
-  { to: "/company", label: "About Surishi", icon: "🏢" }, // always visible
+  // Reports are built from Employee Review, so they need both switched on
+  { to: "/reports", label: "Reports", icon: "📄", feature: "reports", needs: "reviews" },
+  { to: "/company", label: "About Surishi", icon: "🏢", feature: "company" },
   { to: "/profile", label: "Profile", icon: "👤" }, // always visible
 ];
 
@@ -49,7 +50,9 @@ export default function Layout() {
     navigate("/login");
   }
 
-  const visibleNav = NAV_ITEMS.filter((it) => !it.feature || hasFeature(it.feature));
+  const visibleNav = NAV_ITEMS.filter(
+    (it) => (!it.feature || hasFeature(it.feature)) && (!it.needs || hasFeature(it.needs))
+  );
   const items = [
     ...visibleNav,
     ...(canSeeMeetings ? [{ to: "/meetings", label: "Review Meetings", icon: "📝" }] : []),
