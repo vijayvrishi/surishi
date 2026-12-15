@@ -1305,7 +1305,7 @@ def sheet_title_month(ws) -> Optional[int]:
     """Month named in a sheet's title row (e.g. "Brand Performance-Sep",
     "September Sec Status"). The title is what the data actually covers, so it
     wins over a stale tab name copied from last month's sheet."""
-    for row in ws.iter_rows(max_row=3, values_only=True):
+    for row in ws.iter_rows(max_row=3, max_col=30, values_only=True):
         cells = [str(c).strip() for c in row if isinstance(c, str) and c.strip()]
         if not cells:
             continue
@@ -1315,7 +1315,24 @@ def sheet_title_month(ws) -> Optional[int]:
     return None
 
 
+def sheet_date_month(ws) -> Optional[str]:
+    """Month of the dates in a sheet's header rows (the territory sheet's week
+    columns are headed by dates such as 05-12-2026). Those dates are the most
+    reliable record of what the sheet covers, so they win over a title row or
+    tab name left over from last month's copy."""
+    counts = {}
+    for row in ws.iter_rows(max_row=4, max_col=30, values_only=True):
+        for c in row:
+            if isinstance(c, (datetime, date)):
+                k = f"{c.year}-{c.month:02d}"
+                counts[k] = counts.get(k, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
 def resolve_sheet_month(ws, sheet_name: str, filename: str) -> Optional[str]:
+    dated = sheet_date_month(ws)
+    if dated:
+        return dated
     base = parse_sheet_month(sheet_name) or parse_sheet_month(filename or "")
     title_month = sheet_title_month(ws)
     if title_month is None:
@@ -1353,7 +1370,7 @@ def apply_current_week(docs: List[dict]) -> None:
 
 def sheet_text(ws, max_row=8) -> str:
     parts = []
-    for row in ws.iter_rows(max_row=max_row, values_only=True):
+    for row in ws.iter_rows(max_row=max_row, max_col=30, values_only=True):
         for c in row:
             if c is not None:
                 parts.append(str(c))
@@ -1373,7 +1390,7 @@ def detect_perf_type(wb) -> Optional[str]:
 
 
 def parse_brand_sheet(ws, month: str) -> List[dict]:
-    rows = list(ws.iter_rows(values_only=True))
+    rows = list(ws.iter_rows(max_col=12, values_only=True))
     header_idx = None
     for i, row in enumerate(rows):
         if row and row[0] is not None and str(row[0]).strip().lower() == "brand":
@@ -1427,7 +1444,7 @@ MGMT_METRICS = [
 
 def parse_mgmt_sheet(ws, month: str) -> Optional[dict]:
     metrics = {}
-    for row in ws.iter_rows(values_only=True):
+    for row in ws.iter_rows(max_col=8, values_only=True):  # some sheets are 16,384 columns wide
         if not row or row[0] is None:
             continue
         label = str(row[0]).strip().lower()
@@ -1456,26 +1473,36 @@ def parse_mgmt_sheet(ws, month: str) -> Optional[dict]:
 
 TERR_HEADER_SKIP = ("h.q", "region / hq", "territory management")
 TERR_GROUP_WORDS = ("region", "zone", "team", "india")
+VACANT_WORDS = ("vacant", "")
+
+
+def letters_key(text: Optional[str]) -> str:
+    """Letters only, lower case: "Kanpur 2", "KANPUR-1" and " Kanpur " all key to "kanpur"."""
+    return re.sub(r"[^a-z]+", "", (text or "").lower())
+
+
+def is_vacant(name: Optional[str]) -> bool:
+    return letters_key(name) in VACANT_WORDS
 
 
 def parse_territory_sheet(ws, month: str) -> List[dict]:
-    """Territory rows are grouped under region/zone labels. A label with no
-    figures is a heading for the rows below it; a label carrying figures is a
-    subtotal of the rows above it ("Total", "Indore Region", "South Zone",
-    "All India"). Subtotal rows are never stored as territories."""
-    docs = []
-    pending = []           # data rows not yet assigned a region
-    heading = None         # region from the latest heading row still open
-    last_label = None      # most recent region/zone name seen, as a fallback
-    after_total = False    # the previous group was closed by a plain "Total" row
+    """Territory rows sit in runs separated by region / zone labels and "Total"
+    rows. The sheets use a label both ways: usually as a heading for the rows
+    below it, but at the foot of the sheet as the name of the rows above it
+    ("Indore Region" after the Indore HQs, "South Zone" last of all). A label
+    names the rows above it when
+      - its name is one of those rows' HQs ("Indore Region" after "Indore"), or
+      - nothing follows it, or it carries subtotal figures, and the rows above
+        have no heading of their own and are not left over after a "Total".
+    Otherwise it heads the rows below it. Rows after a "Total" with no label
+    of their own stay in the region before (Ayodhya after the Lucknow total).
+    A label with figures straight after a "Total" row is a subtotal of
+    everything above it and names nothing. "Total", "All India" and similar
+    rows are never territories; totals are worked out from the rows."""
+    seq = []           # tokens: {"docs": [...]} runs, {"label": ...} labels, "total"
     prev_hq = None
 
-    def flush(region):
-        for d in pending:
-            d["region"] = region or "Other"
-        pending.clear()
-
-    for row in ws.iter_rows(values_only=True):
+    for row in ws.iter_rows(max_col=20, values_only=True):
         if not row:
             continue
 
@@ -1496,31 +1523,11 @@ def parse_territory_sheet(ws, month: str) -> List[dict]:
 
         if s0 and not name and (low.startswith("total") or low.startswith("zone total")
                                 or any(w in low for w in TERR_GROUP_WORDS)):
-            label = re.sub(r"\s+", " ", re.sub(r"\s*\(.*\)\s*$", "", s0)).strip()
-            is_named = not low.startswith("total") and "all india" not in low
-            if not has_figures:
-                # Heading for the rows that follow
-                flush(heading or last_label)
-                heading = label
-                last_label = label
-            elif heading:
-                # Subtotal closing an open heading's group
-                flush(heading)
-                heading = None
-            elif is_named and after_total:
-                # Heading-style area (groups end in "Total"): rows between the
-                # last Total and this label are standalone HQs, and the label
-                # heads the rows that follow.
-                for d in pending:
-                    d["region"] = d["hq"] or "Other"
-                pending.clear()
-                heading = label
+            if low.startswith("total") or "total" in low.split() or "all india" in low:
+                seq.append("total")
             else:
-                # Footer-style subtotal naming the rows above it
-                flush(label if is_named else last_label)
-            if is_named:
-                last_label = label
-            after_total = not is_named and has_figures
+                label = re.sub(r"\s+", " ", re.sub(r"\s*\(.*\)\s*$", "", s0)).strip()
+                seq.append({"label": label, "figures": has_figures})
             continue
 
         if not name and not has_figures:
@@ -1542,11 +1549,67 @@ def parse_territory_sheet(ws, month: str) -> List[dict]:
             "sales_total": total,
             "achievement_pct": ach,
         }
-        docs.append(doc)
-        pending.append(doc)
-    flush(heading or last_label)
+        if seq and isinstance(seq[-1], dict) and "docs" in seq[-1]:
+            seq[-1]["docs"].append(doc)
+        else:
+            seq.append({"docs": [doc], "header": None, "footer": None,
+                        "after_total": bool(seq) and seq[-1] == "total"})
+
+    def is_run(t):
+        return isinstance(t, dict) and "docs" in t
+
+    for i, tok in enumerate(seq):
+        if not (isinstance(tok, dict) and "label" in tok):
+            continue
+        if tok["figures"] and i > 0 and seq[i - 1] == "total":
+            continue  # a zone subtotal straight after a group's Total (" North Zone" = everything above)
+        prev = seq[i - 1] if i > 0 and is_run(seq[i - 1]) else None
+        nxt = seq[i + 1] if i + 1 < len(seq) and is_run(seq[i + 1]) else None
+        footer = False
+        if prev is not None:
+            core = letters_key(re.sub(r"\b(region|zone|team)\b", " ", tok["label"], flags=re.I))
+            names_hq = bool(core) and any(letters_key(d["hq"]) == core for d in prev["docs"])
+            unclaimed = prev["header"] is None and not prev["after_total"]
+            if names_hq or (unclaimed and (tok["figures"] or nxt is None)):
+                prev["footer"] = tok["label"]
+                footer = True
+        if not footer and nxt is not None:
+            nxt["header"] = tok["label"]
+
+    docs, region = [], None
+    for tok in seq:
+        if is_run(tok):
+            region = tok["footer"] or tok["header"] or region or "Other"
+            for d in tok["docs"]:
+                d["region"] = region
+            docs.extend(tok["docs"])
     apply_current_week(docs)
     return docs
+
+
+def fix_swapped_territory_columns(docs: List[dict], known: Optional[List[dict]] = None) -> int:
+    """Some months have the KAM name and HQ the wrong way round (HQ "Abhishek",
+    name "Muzaffarpur"). The same person and HQ appear month after month, so
+    the newest month's way round is taken as right and older rows that have
+    the pair reversed are swapped back. `known` holds rows already stored
+    (month, hq, be_name) so a single-month upload is checked against them too.
+    Returns how many rows were swapped."""
+    latest = {}  # unordered pair -> (month, hq key) of its newest row
+    for d in list(known or []) + docs:
+        hq_k, name_k = letters_key(d.get("hq")), letters_key(d.get("be_name"))
+        if not hq_k or not name_k or is_vacant(d.get("be_name")):
+            continue
+        pair = frozenset((hq_k, name_k))
+        if len(pair) == 2 and (pair not in latest or d["month"] >= latest[pair][0]):
+            latest[pair] = (d["month"], hq_k)
+    fixed = 0
+    for d in docs:
+        hq_k, name_k = letters_key(d.get("hq")), letters_key(d.get("be_name"))
+        pair = frozenset((hq_k, name_k))
+        if len(pair) == 2 and pair in latest and latest[pair][1] == name_k:
+            d["hq"], d["be_name"] = (d["be_name"] or "").strip(), (d["hq"] or "").strip()
+            fixed += 1
+    return fixed
 
 
 PERF_COLLECTIONS = {"brand": "brand_performance", "territory": "territory_performance",
@@ -1563,7 +1626,7 @@ class _RowsSheet:
     def __init__(self, rows):
         self._rows = rows
 
-    def iter_rows(self, values_only=True, max_row=None):
+    def iter_rows(self, values_only=True, max_row=None, max_col=None):
         rows = self._rows[:max_row] if max_row else self._rows
         for r in rows:
             yield r
@@ -1654,6 +1717,7 @@ async def upload_performance(file: UploadFile = File(...), user: dict = Depends(
     now = datetime.now(timezone.utc).isoformat()
     months_parsed = []
     total_inserted = 0
+    parsed = {}
     for sn in wb.sheetnames:
         ws = wb[sn]
         month = resolve_sheet_month(ws, sn, file.filename or "")
@@ -1666,8 +1730,13 @@ async def upload_performance(file: UploadFile = File(...), user: dict = Depends(
         else:
             doc = parse_mgmt_sheet(ws, month)
             docs = [doc] if doc else []
-        if not docs:
-            continue
+        if docs:
+            parsed[month] = docs  # two tabs for one month: the later tab wins
+    if ptype == "territory":
+        known = await db.territory_performance.find(
+            {"month": {"$nin": list(parsed)}}, {"_id": 0, "month": 1, "hq": 1, "be_name": 1}).to_list(10000)
+        fix_swapped_territory_columns([d for docs in parsed.values() for d in docs], known)
+    for month, docs in parsed.items():
         for d in docs:
             d["created_at"] = now
         await collection.delete_many({"month": month})
@@ -1797,13 +1866,72 @@ async def management_trend(user: dict = Depends(require_feature("performance")))
     return {"months": months, "metrics": metrics}
 
 
+def brand_key(name: Optional[str]) -> str:
+    """One key per brand across months, whatever the sheet calls it that month:
+    a bracketed new name and the old "Nano Shot" pack name are dropped, so
+    "CAL-MET D3 NANO SHOT" and "CAL-MET D3(FEMISUN - D)" are one brand, as are
+    "FERO-XT" and "FERO-XT (RICHFER)"."""
+    s = re.sub(r"\(.*?\)", " ", (name or "").upper())
+    s = re.sub(r"\bNANO\s*SHOT\b", " ", s)
+    return re.sub(r"[^A-Z0-9]+", "", s)
+
+
+def pct_change(cur, prev) -> Optional[float]:
+    if cur is None or prev in (None, 0):
+        return None
+    return round((cur - prev) / abs(prev) * 100, 1)
+
+
+def ach_pct(sales, target) -> Optional[float]:
+    return round(sales / target * 100, 1) if (target and sales is not None) else None
+
+
+WEEK_KEYS = ("w1", "w2", "w3", "w4")
+
+
+def current_week(docs: List[dict]) -> Optional[int]:
+    """Index (0-3) of the last week column any row has filled."""
+    filled = [i for i, k in enumerate(WEEK_KEYS) if any(d.get(k) is not None for d in docs)]
+    return filled[-1] if filled else None
+
+
+def value_at_week(doc: Optional[dict], week: Optional[int]) -> Optional[float]:
+    """A row's month-to-date figure as at week `week` (weeks are cumulative);
+    the whole month when week is the last one or unknown."""
+    if not doc:
+        return None
+    if week is None or week >= 3:
+        return doc.get("sales_total")
+    weeks = [doc.get(k) for k in WEEK_KEYS[:week + 1]]
+    if all(w is None for w in weeks):
+        return None if all(doc.get(k) is None for k in WEEK_KEYS) else 0.0
+    return month_to_date(weeks)
+
+
+def r2(v):
+    return round(v, 2) if v is not None else None
+
+
+def employee_key(d: dict) -> str:
+    """A BE / KAM across months: name and region, since HQ spellings drift
+    ("Bangalore", "Banglore-1") while two people of one name sit in different
+    regions (Deepak in Amritsar and in Jodhpur)."""
+    return f"{letters_key(d.get('be_name'))}|{letters_key(d.get('region'))}"
+
+
+def sum_or_none(vals) -> Optional[float]:
+    vals = [v for v in vals if v is not None]
+    return round(sum(vals), 2) if vals else None
+
+
 async def compute_brand_growth() -> dict:
     items = await db.brand_performance.find({}, {"_id": 0}).to_list(2000)
     months = sorted({i["month"] for i in items})
     brands = {}
-    for i in items:
-        key = i["brand"].strip().upper()
-        brands.setdefault(key, {"brand": i["brand"].strip(), "by_month": {}})["by_month"][i["month"]] = i
+    for i in sorted(items, key=lambda x: x["month"]):
+        b = brands.setdefault(brand_key(i["brand"]), {"brand": i["brand"].strip(), "by_month": {}})
+        b["brand"] = i["brand"].strip()  # the newest name
+        b["by_month"][i["month"]] = i
     out = []
     for b in brands.values():
         series = []
@@ -1837,6 +1965,216 @@ async def compute_brand_growth() -> dict:
 @api_router.get("/performance/growth")
 async def performance_growth(user: dict = Depends(require_feature("performance"))):
     return await compute_brand_growth()
+
+
+@api_router.get("/performance/overview")
+async def performance_overview(month: Optional[str] = None, user: dict = Depends(require_feature("performance"))):
+    """Everything the Performance page shows, for one month and month on month:
+    company-wide (management dashboard, with target and achievement worked out
+    from the territory sheet), brand-wise and employee-wise (BE / KAM rows of
+    the territory sheet), plus region totals. Totals the sheets leave blank are
+    worked out from the rows. While a month is still running, it is compared
+    with the previous month at the same week."""
+    brands = await db.brand_performance.find({}, {"_id": 0}).to_list(5000)
+    terr = await db.territory_performance.find({}, {"_id": 0}).to_list(20000)
+    mgmt = {d["month"]: d.get("metrics") or {} for d in await db.management_dashboard.find({}, {"_id": 0}).to_list(500)}
+    months = sorted({d["month"] for d in brands} | {d["month"] for d in terr} | set(mgmt))
+    if not months:
+        return {"months": [], "month": None}
+    month = month if month in months else months[-1]
+    prev_month = months[months.index(month) - 1] if months.index(month) > 0 else None
+
+    def by_month(docs):
+        out = {}
+        for d in docs:
+            out.setdefault(d["month"], []).append(d)
+        return out
+    brands_m, terr_m = by_month(brands), by_month(terr)
+
+    # ---------- Company ----------
+    def mgmt_value(m, key, week=None):
+        mt = (mgmt.get(m) or {}).get(key)
+        if not mt:
+            return None
+        weeks = [w if isinstance(w, (int, float)) else None for w in (mt.get("weeks") or [])][:4]
+        if week is not None and week < 3:
+            return month_to_date(weeks[:week + 1])
+        return mt.get("total") if mt.get("total") is not None else month_to_date(weeks)
+
+    def mgmt_week(m):
+        mt = (mgmt.get(m) or {}).get("secondary_sales") or (mgmt.get(m) or {}).get("primary_sales")
+        weeks = (mt or {}).get("weeks") or []
+        filled = [i for i, w in enumerate(weeks[:4]) if isinstance(w, (int, float))]
+        return filled[-1] if filled else None
+
+    def company_month(m):
+        tdocs = terr_m.get(m, [])
+        target = sum_or_none(d.get("target") for d in tdocs)
+        terr_sales = sum_or_none(d.get("sales_total") for d in tdocs)
+        secondary = mgmt_value(m, "secondary_sales")
+        secondary = secondary if secondary is not None else terr_sales
+        week = mgmt_week(m)
+        if week is None:
+            week = current_week(tdocs) if tdocs else current_week(brands_m.get(m, []))
+        return {
+            "month": m, "week": None if week is None else week + 1, "complete": week is None or week >= 3,
+            "primary_sales": r2(mgmt_value(m, "primary_sales")), "secondary_sales": r2(secondary),
+            "target": target, "achievement_pct": ach_pct(secondary, target),
+            "active_doctors": mgmt_value(m, "active_doctors"), "new_prescribers": mgmt_value(m, "new_prescribers"),
+            "brand_sales": sum_or_none(d.get("sales_total") for d in brands_m.get(m, [])),
+            "hqs": len({letters_key(d.get("hq")) for d in tdocs}),
+            "employees": len({employee_key(d) for d in tdocs if not is_vacant(d.get("be_name"))}),
+        }
+
+    trend = [company_month(m) for m in months]
+    cur = trend[months.index(month)]
+    week_idx = None if cur["complete"] else (cur["week"] or 1) - 1
+    prev_c = trend[months.index(prev_month)] if prev_month else None
+
+    def weekly(m, key):
+        mt = (mgmt.get(m) or {}).get(key)
+        return [w if isinstance(w, (int, float)) else None for w in ((mt or {}).get("weeks") or [None] * 4)][:4] if mt else None
+
+    text_metrics = {}
+    for k in ("top_brand", "lowest_brand", "strong_territory", "weak_territory"):
+        weeks = ((mgmt.get(month) or {}).get(k) or {}).get("weeks") or []
+        vals = [w for w in weeks if w and str(w).strip().upper() not in ("N/A", "NA", "-")]
+        text_metrics[k] = vals[-1] if vals else None
+    compare = {}
+    if prev_month:
+        for k, sales_key in (("primary_sales", "primary_sales"), ("secondary_sales", "secondary_sales"),
+                             ("active_doctors", "active_doctors"), ("new_prescribers", "new_prescribers")):
+            prev_val = mgmt_value(prev_month, sales_key, week_idx) if k in ("primary_sales", "secondary_sales") \
+                else prev_c.get(k)
+            if k == "secondary_sales" and prev_val is None:
+                prev_val = sum_or_none(value_at_week(d, week_idx) for d in terr_m.get(prev_month, []))
+            compare[k] = {"prev": r2(prev_val), "change_pct": pct_change(cur.get(k), prev_val)}
+    company = {
+        **cur, "highlights": text_metrics, "compare": compare,
+        "weekly": {"current": weekly(month, "secondary_sales"),
+                   "previous": weekly(prev_month, "secondary_sales") if prev_month else None,
+                   "primary_current": weekly(month, "primary_sales"),
+                   "primary_previous": weekly(prev_month, "primary_sales") if prev_month else None},
+    }
+
+    # ---------- Brands ----------
+    brand_names, brand_series = {}, {}
+    for m in months:
+        for d in brands_m.get(m, []):
+            k = brand_key(d["brand"])
+            brand_names[k] = d["brand"].strip()
+            brand_series.setdefault(k, {})[m] = d
+    bdocs = brands_m.get(month, [])
+    bweek = current_week(bdocs)
+    bweek_idx = None if bweek is None or bweek >= 3 else bweek
+    prev_by_key = {brand_key(d["brand"]): d for d in brands_m.get(prev_month, [])} if prev_month else {}
+    total_sales = sum_or_none(d.get("sales_total") for d in bdocs)
+    brand_rows = []
+    for d in bdocs:
+        k = brand_key(d["brand"])
+        prev_val = value_at_week(prev_by_key.get(k), bweek_idx)
+        brand_rows.append({
+            "key": k, "brand": brand_names[k], "sales": d.get("sales_total"), "target": d.get("target"),
+            "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
+            "prev": prev_val, "change_pct": pct_change(d.get("sales_total"), prev_val),
+            "share_pct": ach_pct(d.get("sales_total"), total_sales),
+            "top_territory": d.get("top_territory"), "low_territory": d.get("low_territory"),
+        })
+    brand_rows.sort(key=lambda r: -(r["sales"] or 0))
+    prev_total = sum_or_none(value_at_week(prev_by_key.get(r["key"]), bweek_idx) for r in brand_rows) \
+        if prev_month else None
+    brand_trend = [{"key": k, "brand": brand_names[k],
+                    "series": [{"month": m, "sales": (brand_series[k].get(m) or {}).get("sales_total")} for m in months]}
+                   for k in sorted(brand_series, key=lambda k: -((brand_series[k].get(month) or {}).get("sales_total") or 0))]
+    brands_out = {
+        "week": None if bweek is None else bweek + 1, "complete": bweek is None or bweek >= 3,
+        "rows": brand_rows, "total": {"sales": total_sales, "prev": prev_total,
+                                      "change_pct": pct_change(total_sales, prev_total)},
+        "trend": brand_trend,
+        "totals_by_month": [{"month": m, "sales": sum_or_none(d.get("sales_total") for d in brands_m.get(m, []))}
+                            for m in months],
+    }
+
+    # ---------- Employees and regions ----------
+    tdocs = terr_m.get(month, [])
+    tweek = current_week(tdocs)
+    tweek_idx = None if tweek is None or tweek >= 3 else tweek
+    prev_t = terr_m.get(prev_month, []) if prev_month else []
+    prev_emp = {}
+    for d in prev_t:
+        prev_emp.setdefault(employee_key(d), []).append(d)
+    emp_rows = []
+    for d in tdocs:
+        if is_vacant(d.get("be_name")):
+            continue
+        k = employee_key(d)
+        prev_val = sum_or_none(value_at_week(p, tweek_idx) for p in prev_emp.get(k, []))
+        emp_rows.append({
+            "key": k, "name": (d.get("be_name") or "").strip(), "hq": (d.get("hq") or "").strip(),
+            "region": d.get("region"), "target": d.get("target"), "sales": d.get("sales_total"),
+            "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
+            "prev": prev_val, "change_pct": pct_change(d.get("sales_total"), prev_val),
+        })
+    emp_rows.sort(key=lambda r: (r["achievement_pct"] is None, -(r["achievement_pct"] or 0)))
+    emp_keys = {r["key"] for r in emp_rows}
+    emp_trend = {}
+    for m in months:
+        for d in terr_m.get(m, []):
+            k = employee_key(d)
+            if k in emp_keys:
+                cell = emp_trend.setdefault(k, {}).setdefault(m, {"target": None, "sales": None})
+                for f, src in (("target", "target"), ("sales", "sales_total")):
+                    if d.get(src) is not None:
+                        cell[f] = round((cell[f] or 0) + d[src], 2)
+    employees_trend = {k: [{"month": m, **v.get(m, {"target": None, "sales": None}),
+                            "achievement_pct": ach_pct((v.get(m) or {}).get("sales"), (v.get(m) or {}).get("target"))}
+                           for m in months] for k, v in emp_trend.items()}
+
+    def region_rows(docs, prev_docs, week_idx):
+        out = {}
+        for d in docs:
+            r = out.setdefault(d.get("region") or "Other", {"region": d.get("region") or "Other", "hqs": set(),
+                                                             "employees": 0, "target": [], "sales": [], "prev": []})
+            r["hqs"].add(letters_key(d.get("hq")))
+            r["employees"] += 0 if is_vacant(d.get("be_name")) else 1
+            r["target"].append(d.get("target"))
+            r["sales"].append(d.get("sales_total"))
+        for d in prev_docs:
+            if (d.get("region") or "Other") in out:
+                out[d.get("region") or "Other"]["prev"].append(value_at_week(d, week_idx))
+        rows = []
+        for r in out.values():
+            target, sales, prev = sum_or_none(r["target"]), sum_or_none(r["sales"]), sum_or_none(r["prev"])
+            rows.append({"region": r["region"], "hqs": len(r["hqs"]), "employees": r["employees"],
+                         "target": target, "sales": sales, "achievement_pct": ach_pct(sales, target),
+                         "prev": prev, "change_pct": pct_change(sales, prev)})
+        return rows
+
+    regions = region_rows(tdocs, prev_t, tweek_idx)
+    regions.sort(key=lambda r: -(r["sales"] or 0))
+    all_target, all_sales = sum_or_none(r["target"] for r in regions), sum_or_none(r["sales"] for r in regions)
+    all_prev = sum_or_none(r["prev"] for r in regions) if prev_month else None
+    region_trend = {}
+    for m in months:
+        for r in region_rows(terr_m.get(m, []), [], None):
+            region_trend.setdefault(r["region"], {})[m] = {"target": r["target"], "sales": r["sales"],
+                                                           "achievement_pct": r["achievement_pct"]}
+    employees_out = {
+        "week": None if tweek is None else tweek + 1, "complete": tweek is None or tweek >= 3,
+        "rows": emp_rows, "trend": employees_trend, "regions": regions,
+        "total": {"target": all_target, "sales": all_sales, "achievement_pct": ach_pct(all_sales, all_target),
+                  "prev": all_prev, "change_pct": pct_change(all_sales, all_prev),
+                  "hqs": len({letters_key(d.get("hq")) for d in tdocs}), "employees": len(emp_rows),
+                  "vacant": sum(1 for d in tdocs if is_vacant(d.get("be_name")))},
+        "region_trend": [{"region": reg, "series": [{"month": m, **by.get(m, {"target": None, "sales": None,
+                                                                              "achievement_pct": None})}
+                                                     for m in months]}
+                         for reg, by in sorted(region_trend.items())],
+    }
+
+    return {"months": months[::-1], "month": month, "prev_month": prev_month,
+            "can_upload": user.get("role") in ADMIN_ROLES,
+            "company": company, "company_trend": trend, "brands": brands_out, "employees": employees_out}
 
 
 # ------------------- Profit & Loss -------------------

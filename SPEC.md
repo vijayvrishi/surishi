@@ -173,8 +173,10 @@ shows employee figures, so it follows Employee Review's access too).
 ### 3.5 Performance Module
 Separate Excel upload (admin) that auto-detects one of three sheet formats and
 parses **all month-named tabs** in the workbook (re-upload replaces that
-month's data — idempotent). A month named in a tab's title row (e.g.
-"Brand Performance-Sep") takes precedence over the tab name.
+month's data — idempotent). The month comes from, in order: the dates heading
+the sheet's week columns (e.g. 05-12-2026), a month named in the title row
+("Brand Performance-Sep"), the tab name — so a title left over from last
+month's copy ("Nov Sec Status" on the December sheet) does not misfile it.
 
 **Weekly columns are cumulative month-to-date** ("Sec till 7th", "till 14th",
 …). Sales for the month = the sheet's current week (the last week column with
@@ -183,19 +185,55 @@ that ÷ target — matching the sheets' own Achievement % column. Management
 metrics with a blank TOTAL use the latest week.
 
 1. **Brand Performance** — brand, target, W1–W4 sales, computed achievement %,
-   top/lowest territory.
+   top/lowest territory. A brand keeps one line across renames: bracketed new
+   names and the old "Nano Shot" pack name are ignored when matching
+   ("FERO-XT" = "FERO-XT (RICHFER)"); the newest name is shown.
 2. **Territory Performance** — region → HQ rows with BE/KAM name, DOJ, target,
-   weekly secondary sales, achievement %. A region/zone label with no figures
-   heads the rows below it; a label with figures ("Total", "Indore Region",
-   "All India") is a subtotal and is not stored as a territory.
+   weekly secondary sales, achievement %. Region / zone labels are read both
+   ways: a label heads the rows below it, except that it names the rows
+   **above** it when it is one of their HQs ("Indore Region" after Indore), or
+   when it is the last label / carries subtotal figures and those rows have no
+   heading of their own. Rows after a "Total" with no label stay in the region
+   before (Ayodhya after the Lucknow total). "Total", "All India" and a zone
+   subtotal straight after a Total are never territories or regions.
+   Months where the KAM name and HQ columns are swapped are put back the
+   newest month's way round (checked against months already stored too).
 3. **Management Dashboard** — primary/secondary sales, run rate, active
    doctors, new prescribers (weekly + total), weekly top/lowest brand and
    strong/weak territory.
 
-Views: month chips + Brands (W1–W4 trend bars, achievement badges),
-Territories (grouped by region with totals), Management (KPI cards),
-**Growth** (brand-wise month-over-month: bar chart per brand, per-month growth
-%, overall growth badge).
+**Totals are always worked out from the rows** (territory target / sales by
+region and All India, brand total and share), never read from the sheet's
+Total rows, so sheets that leave totals blank still add up.
+
+**Comparisons.** Each month is compared with the previous month. While a month
+is still running (its current week is before week 4), the comparison is with
+the previous month **at the same week**, so "Dec to week 1" is set against
+"Nov to week 1", not the whole of November. Employees are matched across
+months by name + region (HQ spellings drift); vacant HQs count towards target
+but are left out of the employee list.
+
+**Page** (`GET /api/performance/overview?month=`): month chips, a note when the
+month is still running, and four tabs —
+- **Company**: secondary sales vs target with achievement, primary sales,
+  active doctors, new prescribers (each with ▲/▼ change), field force,
+  highlights; this month's cumulative secondary sales week by week against the
+  previous month and the target line; month-on-month secondary + primary bars
+  with the target line and % achieved over each bar (with a table view);
+  active doctors and new prescribers month on month.
+- **Brands**: total, top brand, biggest rise; this month vs previous month
+  (same week) bars per brand; table with change, share, top / low territory and
+  a total row; any brand month on month; brand × month table with totals.
+- **Employees**: All-India sales / target / achievement, BE/KAM count, HQs,
+  vacancies, number at or above target; searchable, region-filtered, sortable
+  table with achievement bars and change; clicking a person shows their
+  month-on-month sales against target.
+- **Regions**: % of target achieved by region (100% reference line); table
+  with an All-India total row; any region month on month against target.
+
+Charts use one colour per meaning (blue = this month / sales, orange = previous
+month, green = primary sales, grey dashed = target), one y-axis each, a legend
+and value labels, and every change is shown with ▲/▼ as well as colour.
 
 ### 3.6 Profile & User Management
 Profile: user info, admin shortcuts, change password, logout.
@@ -400,7 +438,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Review meetings | chairman, CEO, HR: `GET/POST /api/meetings`, `POST /api/meetings/{id}/analyse`, `DELETE /api/meetings/{id}` (chairman or poster) |
 | Company profile | with the feature: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?month=`, `GET /api/reports/pdf?month=`, `GET /api/reports/excel?month=` (Reports + Employee Review features), `GET /api/meta/filters` |
-| Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
+| Performance | `POST /api/performance/upload`, `GET /api/performance/overview?month=` (the Performance page), `GET /api/performance/months|brands|territories|management|growth` |
 | Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
