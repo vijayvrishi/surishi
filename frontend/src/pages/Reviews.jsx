@@ -246,6 +246,7 @@ export default function Reviews() {
             </div>
             <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
               <b>Score</b> (out of 100): {Object.entries(data.score_weights).filter(([, w]) => w > 0).map(([k, w]) => `${data.score_labels[k]} ${w}%`).join(" · ")}.
+              Review meeting = what the month's meetings said (positive / neutral / concern) and whether last month's action items were met.
               Weightage is set by the chairman on Users &amp; Access; parts with no figures are left out. Grade A 85+, B 70+, C 50+, D below 50; a low performer is graded C at best.
             </div>
           </div>

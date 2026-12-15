@@ -439,6 +439,9 @@ function ReviewRulesCard() {
       <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
         How much each criterion counts in an employee's score out of 100. Must add up to 100. Set a criterion to 0
         to leave it out of the score (it still counts towards low performer if below its minimum).
+        <b> Review meeting</b> scores what that month's review meetings said about the employee (positive 100,
+        neutral 60, concern 20) and whether last month's meeting action items were met (met 100, partly 50,
+        not met 0), averaged; an employee not discussed in any meeting is scored on the other criteria.
       </p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10 }}>
         {Object.keys(data.built_in_weights).map((k) => (

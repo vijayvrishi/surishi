@@ -367,8 +367,15 @@ Access ("Employee Review Minimums"; `GET/PUT /api/reviews/rules`, stored in
 `app_meta` `review_rules`).
 
 **Score** out of 100, weighted by criterion. Standard weightage: target
-achievement 40%, doctor calls 20%, hours 15%, tour plan kept (100 − TP
-deviation %) 15%, sales vs cost 10%. The chairman can change the weightage on
+achievement 35%, doctor calls 20%, hours 15%, tour plan kept (100 − TP
+deviation %) 10%, sales vs cost 10%, **review meeting** 10%. The review
+meeting part averages what that month's review meetings said about the
+employee (AI sentiment: positive 100, neutral 60, concern 20) and whether last
+month's meeting action items were met (met 100, partly 50, not met 0; "can't
+tell" not counted); an employee no meeting discussed has no meeting part. The
+number shows wherever the score does; the minutes and notes themselves stay
+with the chairman, CEO and HR. A weightage saved before this criterion existed
+gives it 0 until the chairman changes it. The chairman can change the weightage on
 Users & Access ("Employee Review Score Weightage"; it must add up to 100, and a
 criterion at 0 is left out of the score but still counts towards low
 performer); it is saved with the minimums (`PUT /api/reviews/rules`,
