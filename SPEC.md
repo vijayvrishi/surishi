@@ -146,13 +146,29 @@ any tasks exist: current-month task KPIs, sales collected vs target, today's
 focus list and the 5 most recent tasks.
 
 ### 3.4 Reports
-- Periods: week / month / quarter (UTC-based ranges).
-- Status donut chart; sales vs target; completion breakdowns by HQ, assignee,
-  role, frequency, and activity head — every row drills down to the underlying
-  task list.
-- **PDF download** (`reportlab`): KPIs, sales, all breakdowns, plus latest
-  performance data (brand table, MoM growth, territory region summary,
-  management KPIs).
+Built from the **Employee Review** sheet (the task-based report was retired
+with the Tasks page). Month chips pick the review month (latest by default).
+- Summary cards: employees, low performers, total sales (chairman only),
+  average calls and hours per day against the minimums, average TP deviation.
+- Month-on-month trend (up to 6 months): line chart of average calls, hours
+  and low performers, plus a table with sales (chairman only), sales as % of
+  CTC + expenses and TP deviation.
+- **HQ-wise** and **designation-wise** tables: employees, low performers,
+  sales and CTC + expenses (chairman only), sales % of cost, average calls,
+  hours and TP deviation. Weak figures are shown in red.
+- Low performers with their reasons.
+- **Employee P&L** (only for those who can see Profit & Loss): counts in
+  profit / loss, the most profitable 5 and the biggest 5 losses; CEO, GM and
+  Marketing Head see the profit figure only, as on the P&L page.
+- **Review meetings** (only for those who can see Review Meetings): meetings
+  posted that month by level, employees discussed, sentiment counts and the
+  concerns and action items the AI picked out.
+- **PDF** (`reportlab`) and **Excel** downloads of the same sections, with the
+  same hiding rules; the PDF ends with the latest Performance data (brand
+  table, MoM growth, territory regions, management KPIs).
+
+Access: the Reports feature **and** the Employee Review feature (the report
+shows employee figures, so it follows Employee Review's access too).
 
 ### 3.5 Performance Module
 Separate Excel upload (admin) that auto-detects one of three sheet formats and
@@ -187,8 +203,8 @@ Users & Access screen (chairman): edit role/name/HQ, reset password, delete;
 plus **Feature Access** and a Danger Zone (clear all data).
 
 ### 3.7 Feature Access (chairman-controlled RBAC)
-The chairman decides, per role, which features (Dashboard, Employee Review,
-Performance, Reports) each role can see, via a role × feature checkbox matrix on the Users &
+The chairman decides, per role, which pages (Dashboard, Employee Review,
+Performance, Reports, Profit & Loss, Review Meetings, About Surishi) each role can see, via a role × feature checkbox matrix on the Users &
 Access screen (`GET/PUT /api/admin/permissions`). Profile is always visible;
 Users & Access is chairman-only; the chairman always has full access. Access is
 enforced on the **backend** — the relevant endpoints are gated with a
@@ -198,6 +214,14 @@ redirects to the user's first allowed screen. Each client reads its own allowed
 set from `GET /api/me/features`. Defaults to all-on for every role except
 **Employee Review, which is off for every role until the chairman turns it
 on** (`FEATURES_DEFAULT_OFF`), because it shows each employee's sales and CTC.
+
+Some pages can only ever go to certain roles (`FEATURE_ROLE_LIMITS`): Profit &
+Loss to the CEO, General Manager and Marketing Head; Review Meetings to the
+CEO and HR. Other roles show "—" in the matrix and the server drops those
+pages if sent. Within those roles they start switched on, matching the
+earlier fixed rules, and the chairman can switch them off. A saved matrix
+records the pages it covered (`features_known`); a page added later starts at
+its default for every role instead of being off.
 
 ### 3.8 Profit & Loss
 Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
@@ -260,7 +284,8 @@ State / AGM Zone / Employee tabs, each with a profit/loss bar chart (losses in r
 table of collection, expenditure, profit, margin, CTC, expenses, sales and
 COGS, most profitable first.
 
-Access (fixed in code, not part of the Feature Access matrix):
+Access (the "Profit & Loss" switch in Feature Access, which only the CEO, GM
+and Marketing Head can have; on for them unless the chairman turns it off):
 
 | Role | Sees |
 |---|---|
@@ -315,7 +340,8 @@ Employee Review as a **Meeting Notes (AI)** column against each employee
 (matched by name, for the same month). If the AI step fails or the server has
 no API key, the minutes are still saved, and "Run AI again" retries.
 
-Access (fixed in code, `MEETING_ROLES`): chairman, CEO and HR post and read
+Access (`MEETING_ROLES`, and the "Review Meetings" switch in Feature Access,
+which only the CEO and HR can have): chairman, CEO and HR post and read
 meetings, and only they get the Meeting Notes column in Employee Review (which
 itself still needs the Employee Review feature for that role). Everyone else
 gets 403 and no notes. Minutes can be deleted by the chairman or whoever posted
@@ -324,7 +350,7 @@ backend's `.env` (SSM parameter `/surishi/ANTHROPIC_API_KEY`).
 
 ### 3.10 About Surishi (company profile)
 
-Every logged-in user sees `/company` ("About Surishi" in the sidebar): name,
+Every logged-in user whose role has the "About Surishi" feature (on by default) sees `/company` ("About Surishi" in the sidebar): name,
 tagline, About Us, mission, vision, brands, leadership and contact details.
 The default text comes from the company's introductory brochure. The
 chairman can edit every field (Edit Company Profile) and upload the company
@@ -372,8 +398,8 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
 | Employee Review | with the feature: `GET /api/reviews?month=`; admins with the feature: `POST /api/reviews/upload`, `GET /api/reviews/template` |
 | Review meetings | chairman, CEO, HR: `GET/POST /api/meetings`, `POST /api/meetings/{id}/analyse`, `DELETE /api/meetings/{id}` (chairman or poster) |
-| Company profile | any user: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
-| Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
+| Company profile | with the feature: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
+| Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?month=`, `GET /api/reports/pdf?month=`, `GET /api/reports/excel?month=` (Reports + Employee Review features), `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
 | Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
@@ -402,4 +428,4 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 - t3.micro single instance — no HA; upgrade instance or add a load balancer if
   usage grows.
 - Backlog from PRD: per-assignee "My Tasks" linking accounts to Excel assignee
-  names, Excel export of reports, overdue reminders, monthly archive view.
+  names, overdue reminders, monthly archive view.

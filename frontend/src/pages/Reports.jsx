@@ -1,35 +1,37 @@
 import { useEffect, useState } from "react";
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from "recharts";
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from "recharts";
 import { api, apiErrorMessage } from "../api/client";
 import { useToast } from "../context/ToastContext";
-import { Loader, Progress, EmptyState, Modal, StatusBadge } from "../components/UI";
+import { Loader, EmptyState, StatCard } from "../components/UI";
+import { monthLabel, rupeesShort, num } from "./Reviews";
 
-const PERIODS = ["week", "month", "quarter"];
-const STATUS_COLORS = { completed: "#16a34a", in_progress: "#d97706", pending: "#94a3b8" };
-const HEAD_LABELS = { company: "Company", scientific_inputs: "Scientific Inputs", engagement: "Engagement", Unassigned: "Unassigned" };
-const FREQUENCY_LABELS = { daily: "Daily", weekly: "Weekly", monthly: "Monthly", quarterly: "Quarterly", yearly: "Yearly", ongoing: "Ongoing", scheduled: "As Scheduled", other: "Other" };
+const BAD = { color: "var(--danger)", fontWeight: 700 };
 
 export default function Reports() {
   const toast = useToast();
-  const [period, setPeriod] = useState("month");
+  const [month, setMonth] = useState(null);
   const [data, setData] = useState(null);
-  const [drill, setDrill] = useState(null);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState(null);
 
   useEffect(() => {
     setData(null);
-    api.get("/reports", { params: { period } }).then((res) => setData(res.data)).catch((e) => toast.error(apiErrorMessage(e)));
+    api.get("/reports", { params: month ? { month } : {} })
+      .then((res) => setData(res.data))
+      .catch((e) => {
+        toast.error(apiErrorMessage(e));
+        setData({ error: apiErrorMessage(e) });
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [period]);
+  }, [month]);
 
-  async function downloadPdf() {
-    setDownloading(true);
+  async function download(kind) {
+    setDownloading(kind);
     try {
-      const res = await api.get("/reports/pdf", { params: { period }, responseType: "blob" });
-      const url = window.URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }));
+      const res = await api.get(`/reports/${kind}`, { params: data?.month ? { month: data.month } : {}, responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement("a");
       a.href = url;
-      a.download = `surishi_${period}_report.pdf`;
+      a.download = `surishi_report_${data?.month || "empty"}.${kind === "pdf" ? "pdf" : "xlsx"}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -37,146 +39,146 @@ export default function Reports() {
     } catch (e) {
       toast.error(apiErrorMessage(e));
     } finally {
-      setDownloading(false);
+      setDownloading(null);
     }
   }
 
-  async function openDrill(dimension, name) {
-    try {
-      const params = { period };
-      if (dimension !== "all") params[dimension] = name;
-      const res = await api.get("/tasks", { params });
-      setDrill({ label: name, tasks: res.data });
-    } catch (e) {
-      toast.error(apiErrorMessage(e));
-    }
-  }
+  const money = data?.show_money;
+  const t = data?.thresholds || { avg_calls: 6, avg_hours: 6 };
 
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
-        <h1 style={{ margin: 0 }}>Reports</h1>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          {PERIODS.map((p) => (
-            <button key={p} className={`chip ${period === p ? "active" : ""}`} onClick={() => setPeriod(p)}>
-              {p[0].toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-          <button className="btn btn-gold btn-sm" onClick={downloadPdf} disabled={downloading}>
-            {downloading ? "Preparing…" : "PDF"}
-          </button>
+        <div>
+          <h1 style={{ margin: 0 }}>Reports</h1>
+          <div style={{ fontSize: 13, color: "var(--ink-500)" }}>Employee Review report{data?.month ? ` · ${monthLabel(data.month)}` : ""}</div>
         </div>
+        {data && !data.error && data.month && (
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-outline btn-sm" onClick={() => download("excel")} disabled={!!downloading}>
+              {downloading === "excel" ? "Preparing…" : "Excel"}
+            </button>
+            <button className="btn btn-gold btn-sm" onClick={() => download("pdf")} disabled={!!downloading}>
+              {downloading === "pdf" ? "Preparing…" : "PDF"}
+            </button>
+          </div>
+        )}
       </div>
 
-      {!data ? (
+      {data === null ? (
         <Loader label="Loading report…" />
+      ) : data.error ? (
+        <EmptyState text={data.error} />
+      ) : !data.month ? (
+        <EmptyState text="No Employee Review sheet has been uploaded yet. Reports are built from it." />
       ) : (
         <>
-          <div style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 16 }}>
-            {data.range.start} to {data.range.end}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+            {data.months.map((m) => (
+              <button key={m} className={`chip ${data.month === m ? "active" : ""}`} onClick={() => setMonth(m)}>
+                {monthLabel(m)}
+              </button>
+            ))}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }} className="dashboard-grid">
-            <div className="card card-pad">
-              <h3>Status Breakdown</h3>
-              <div style={{ height: 220 }}>
-                <ResponsiveContainer>
-                  <PieChart>
-                    <Pie
-                      data={[
-                        { name: "Completed", value: data.kpis.completed, key: "completed" },
-                        { name: "In Progress", value: data.kpis.in_progress, key: "in_progress" },
-                        { name: "Pending", value: data.kpis.pending, key: "pending" },
-                      ]}
-                      dataKey="value"
-                      nameKey="name"
-                      innerRadius={55}
-                      outerRadius={80}
-                      paddingAngle={2}
-                      onClick={(entry) => openDrill(entry.key === "completed" ? "status" : "status", entry.key)}
-                      style={{ cursor: "pointer" }}
-                    >
-                      {["completed", "in_progress", "pending"].map((k) => (
-                        <Cell key={k} fill={STATUS_COLORS[k]} />
-                      ))}
-                    </Pie>
-                    <Tooltip />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              <div style={{ textAlign: "center", fontSize: 13, color: "var(--ink-500)" }}>
-                Click a slice to drill down · {data.kpis.overdue} overdue
-              </div>
-            </div>
-
-            <div className="card card-pad">
-              <h3>Sales Collection vs Target</h3>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "var(--ink-500)", marginBottom: 8 }}>
-                <span>₹{data.sales.collected_total.toLocaleString("en-IN")}</span>
-                <span>of ₹{data.sales.target_total.toLocaleString("en-IN")}</span>
-              </div>
-              <Progress pct={data.sales.achievement_pct} color="var(--gold-600)" />
-              <div style={{ marginTop: 10, fontSize: 28, fontWeight: 800, color: "var(--gold-700)" }}>
-                {data.sales.achievement_pct}%
-              </div>
-              <div style={{ fontSize: 13, color: "var(--ink-500)" }}>{data.sales.count} sales items this {period}</div>
-            </div>
-          </div>
-
-          <DrillTable
-            title="By Activity Category"
-            rows={data.by_activity_category}
-            onOpen={(name) => openDrill("activity_category", name === "Unassigned" ? "" : name)}
-          />
-          <DrillTable title="By Assignee" rows={data.by_assignee} onOpen={(name) => openDrill("assignee", name)} />
-          <DrillTable
-            title="By Frequency"
-            rows={data.by_frequency}
-            labelMap={FREQUENCY_LABELS}
-            onOpen={(name) => openDrill("frequency", name)}
-          />
-          {(data.by_hq || []).some((r) => r.name !== "Unassigned") && (
-            <DrillTable title="By HQ" rows={data.by_hq} onOpen={(name) => openDrill("hq", name)} />
-          )}
-          {(data.by_role || []).some((r) => r.name !== "Unassigned") && (
-            <DrillTable title="By Role" rows={data.by_role} onOpen={(name) => openDrill("role", name)} />
-          )}
-          {(data.by_head || []).some((r) => r.name !== "Unassigned") && (
-            <DrillTable
-              title="By Activity Head"
-              rows={data.by_head}
-              labelMap={HEAD_LABELS}
-              onOpen={(name) => openDrill("head", name === "Unassigned" ? "" : name)}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 14 }}>
+            <StatCard label="Employees" value={data.summary.employees} />
+            <StatCard
+              label="Low Performers"
+              value={data.summary.low_performers}
+              accent={data.summary.low_performers ? "var(--danger)" : "var(--success)"}
+              sub={data.summary.employees ? `${Math.round((data.summary.low_performers / data.summary.employees) * 100)}% of employees` : ""}
             />
-          )}
-        </>
-      )}
+            {money && <StatCard label="Total Sales" value={rupeesShort(data.summary.total_sales)} />}
+            <StatCard label="Avg Doctor Calls / Day" value={num(data.summary.avg_calls)} sub={`Minimum ${t.avg_calls}`} />
+            <StatCard label="Avg Hours / Day" value={num(data.summary.avg_hours)} sub={`Minimum ${t.avg_hours}`} />
+            <StatCard label="Avg TP Deviation" value={num(data.summary.avg_tp_deviation_pct, "%")} sub="of days present" />
+          </div>
 
-      {drill && (
-        <Modal title={`Tasks — ${drill.label}`} onClose={() => setDrill(null)} width={640}>
-          {drill.tasks.length === 0 ? (
-            <EmptyState text="No tasks found." />
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "60vh", overflowY: "auto" }}>
-              {drill.tasks.map((t) => (
-                <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", background: "var(--ink-100)", borderRadius: 8 }}>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{t.title}</div>
-                    <div style={{ fontSize: 11.5, color: "var(--ink-500)" }}>{t.hq || "—"} · {t.assignee || "—"} · {t.due_date || "no due date"}</div>
-                  </div>
-                  <StatusBadge status={t.status} />
-                </div>
-              ))}
+          {data.trend.length > 1 && <TrendCard trend={data.trend} money={money} />}
+
+          <GroupTable title="HQ-wise" label="HQ" rows={data.by_hq} money={money} t={t} />
+          <GroupTable title="Designation-wise" label="Designation" rows={data.by_designation} money={money} t={t} />
+
+          {data.low_performers.length > 0 && (
+            <div className="card card-pad" style={{ marginBottom: 16 }}>
+              <h3>Low Performers ({data.low_performers.length})</h3>
+              <div className="scroll-x">
+                <table className="data-table">
+                  <thead>
+                    <tr><th>Employee</th><th>Designation</th><th>HQ</th><th>Avg Calls</th><th>Avg Hours</th><th>TP Dev %</th><th>Why</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.low_performers.map((e, i) => (
+                      <tr key={`${e.name}-${i}`}>
+                        <td style={{ fontWeight: 600 }}>{e.name}</td>
+                        <td>{e.designation || "—"}</td>
+                        <td>{e.hq || "—"}</td>
+                        <td style={e.avg_calls != null && e.avg_calls < t.avg_calls ? BAD : undefined}>{num(e.avg_calls)}</td>
+                        <td style={e.avg_hours != null && e.avg_hours < t.avg_hours ? BAD : undefined}>{num(e.avg_hours)}</td>
+                        <td>{num(e.tp_deviation_pct, "%")}</td>
+                        <td style={{ fontSize: 12.5 }}>{e.reasons.join(" · ")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
-        </Modal>
+
+          {data.pnl && data.pnl.employees > 0 && <PnlCard pnl={data.pnl} />}
+          {data.meetings && <MeetingsCard meetings={data.meetings} />}
+        </>
       )}
     </div>
   );
 }
 
-function DrillTable({ title, rows, onOpen, labelMap }) {
+function TrendCard({ trend, money }) {
+  const rows = trend.map((r) => ({ ...r, label: monthLabel(r.month) }));
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3>Month-on-month</h3>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 16 }}>
+        <div style={{ height: 220 }}>
+          <ResponsiveContainer>
+            <LineChart data={rows} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis dataKey="label" fontSize={12} />
+              <YAxis fontSize={12} />
+              <Tooltip />
+              <Legend />
+              <Line type="monotone" dataKey="avg_calls" name="Avg calls/day" stroke="#0055A4" strokeWidth={2} />
+              <Line type="monotone" dataKey="avg_hours" name="Avg hours/day" stroke="#C98F12" strokeWidth={2} />
+              <Line type="monotone" dataKey="low_performers" name="Low performers" stroke="#dc2626" strokeWidth={2} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+        <div className="scroll-x">
+          <table className="data-table">
+            <thead>
+              <tr><th>Month</th><th>Employees</th><th>Low</th>{money && <th>Sales</th>}<th>Sales % of Cost</th><th>TP Dev %</th></tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.month}>
+                  <td>{r.label}</td>
+                  <td>{r.employees}</td>
+                  <td>{r.low_performers}</td>
+                  {money && <td>{rupeesShort(r.sales)}</td>}
+                  <td>{num(r.sales_to_cost_pct, "%")}</td>
+                  <td>{num(r.avg_tp_deviation_pct, "%")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GroupTable({ title, label, rows, money, t }) {
   if (!rows || rows.length === 0) return null;
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -184,23 +186,107 @@ function DrillTable({ title, rows, onOpen, labelMap }) {
       <div className="scroll-x">
         <table className="data-table">
           <thead>
-            <tr><th>Name</th><th>Total</th><th>Completed</th><th>In Progress</th><th>Pending</th><th>Overdue</th><th>Rate</th></tr>
+            <tr>
+              <th>{label}</th><th>Employees</th><th>Low Performers</th>
+              {money && <><th>Sales</th><th>CTC + Expenses</th></>}
+              <th title="Sales as a percentage of CTC + expenses">Sales % of Cost</th>
+              <th>Avg Calls</th><th>Avg Hours</th><th>TP Dev %</th>
+            </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.name} onClick={() => onOpen(r.name)} style={{ cursor: "pointer" }}>
-                <td>{(labelMap && labelMap[r.name]) || r.name}</td>
-                <td>{r.total}</td>
-                <td>{r.completed}</td>
-                <td>{r.in_progress}</td>
-                <td>{r.pending}</td>
-                <td>{r.overdue}</td>
-                <td>{r.completion_rate}%</td>
+              <tr key={r.name}>
+                <td style={{ fontWeight: 600 }}>{r.name}</td>
+                <td>{r.employees}</td>
+                <td style={r.low_performers ? BAD : undefined}>{r.low_performers}</td>
+                {money && <><td>{rupeesShort(r.sales)}</td><td>{rupeesShort(r.cost)}</td></>}
+                <td style={r.sales_to_cost_pct != null && r.sales_to_cost_pct < 100 ? BAD : undefined}>{num(r.sales_to_cost_pct, "%")}</td>
+                <td style={r.avg_calls != null && r.avg_calls < t.avg_calls ? BAD : undefined}>{num(r.avg_calls)}</td>
+                <td style={r.avg_hours != null && r.avg_hours < t.avg_hours ? BAD : undefined}>{num(r.avg_hours)}</td>
+                <td>{num(r.avg_tp_deviation_pct, "%")}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function PnlCard({ pnl }) {
+  const full = pnl.full;
+  const table = (rows) => (
+    <table className="data-table">
+      <thead>
+        <tr><th>Employee</th><th>Designation</th><th>HQ</th>{full && <><th>Collection</th><th>Expenditure</th></>}<th>Profit / Loss</th></tr>
+      </thead>
+      <tbody>
+        {rows.map((r, i) => (
+          <tr key={`${r.name}-${i}`}>
+            <td style={{ fontWeight: 600 }}>{r.name}</td>
+            <td>{r.designation || "—"}</td>
+            <td>{r.hq || "—"}</td>
+            {full && <><td>{rupeesShort(r.collection)}</td><td>{rupeesShort(r.expenditure)}</td></>}
+            <td style={{ fontWeight: 700, color: r.profit < 0 ? "var(--danger)" : "var(--success)" }}>{rupeesShort(r.profit)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3>Employee P&amp;L</h3>
+      <div style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 10 }}>
+        {pnl.in_profit} in profit · <span style={pnl.in_loss ? BAD : undefined}>{pnl.in_loss} in loss</span> · collection − (CTC + expenses + 40% COGS on sales). Full detail on the Profit &amp; Loss page.
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 16 }}>
+        <div className="scroll-x">
+          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>Most profitable</div>
+          {table(pnl.top)}
+        </div>
+        {pnl.bottom.length > 0 && (
+          <div className="scroll-x">
+            <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6, color: "var(--danger)" }}>Biggest losses</div>
+            {table(pnl.bottom)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function MeetingsCard({ meetings }) {
+  return (
+    <div className="card card-pad" style={{ marginBottom: 16 }}>
+      <h3>Review Meetings</h3>
+      {meetings.count === 0 ? (
+        <div style={{ fontSize: 13, color: "var(--ink-500)" }}>No meeting minutes posted for this month.</div>
+      ) : (
+        <>
+          <div style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 10 }}>
+            {meetings.count} meeting{meetings.count === 1 ? "" : "s"} ({meetings.by_level.hq || 0} HQ, {meetings.by_level.team || 0} BM / ABM) ·{" "}
+            {meetings.employees_discussed} employees discussed · {meetings.sentiments.positive} positive ·{" "}
+            {meetings.sentiments.neutral} neutral · <span style={meetings.sentiments.concern ? BAD : undefined}>{meetings.sentiments.concern} concern</span>
+          </div>
+          {meetings.concerns.length > 0 && (
+            <div className="scroll-x">
+              <table className="data-table">
+                <thead><tr><th>Employee</th><th>Meeting</th><th>Concerns (AI)</th><th>Action items</th></tr></thead>
+                <tbody>
+                  {meetings.concerns.map((c, i) => (
+                    <tr key={i}>
+                      <td style={{ fontWeight: 600 }}>{c.employee}{c.hq ? <div style={{ fontSize: 11.5, color: "var(--ink-500)", fontWeight: 400 }}>{c.hq}</div> : null}</td>
+                      <td style={{ fontSize: 12.5 }}>{c.meeting}{c.meeting_date ? ` · ${c.meeting_date}` : ""}</td>
+                      <td style={{ fontSize: 12.5 }}>{(c.concerns || []).join("; ") || c.summary}</td>
+                      <td style={{ fontSize: 12.5 }}>{(c.action_items || []).join("; ") || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

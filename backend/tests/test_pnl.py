@@ -312,9 +312,10 @@ class TestEndpoints:
         assert data["full"] is True and data["company"]["ctc"] == 220000
         assert data["levels"]["hq"][0]["ctc"] is not None
 
-    def test_not_in_feature_access_matrix(self, api):
+    def test_in_feature_access_matrix_for_its_roles_only(self, api):
         perms = api.get("/api/admin/permissions", headers=api.add_user("chairman")).json()
-        assert "pnl" not in perms["features"]
+        assert "pnl" in perms["features"]
+        assert perms["allowed_roles"]["pnl"] == ["ceo", "general_manager", "marketing_head"]
 
     def test_template_downloads(self, api):
         r = api.get("/api/pnl/template", headers=api.add_user("chairman"))

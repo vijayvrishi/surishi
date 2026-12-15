@@ -339,7 +339,9 @@ function FeatureAccessCard() {
     <div className="card card-pad" style={{ marginBottom: 16, borderLeft: "4px solid var(--brand-700)" }}>
       <h3>Feature Access</h3>
       <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
-        Choose which features each role can see. Chairman always has full access; Profile is always visible.
+        Choose which pages each role can see. Chairman always has full access; Profile is always visible.
+        Profit &amp; Loss can only be given to the CEO, General Manager and Marketing Head, and Review Meetings
+        only to the CEO and HR (shown as —). Reports also need Employee Review switched on.
       </p>
       <div className="scroll-x">
         <table className="data-table">
@@ -352,17 +354,25 @@ function FeatureAccessCard() {
           <tbody>
             {data.roles.map((role) => (
               <tr key={role}>
-                <td style={{ fontWeight: 600 }}>{data.role_labels[role]}</td>
-                {data.features.map((f) => (
-                  <td key={f} style={{ textAlign: "center" }}>
-                    <input
-                      type="checkbox"
-                      style={{ width: 18, height: 18, cursor: "pointer" }}
-                      checked={(perms[role] || []).includes(f)}
-                      onChange={() => toggle(role, f)}
-                    />
-                  </td>
-                ))}
+                <td style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{ROLE_LABELS[role] || data.role_labels[role]}</td>
+                {data.features.map((f) => {
+                  const allowed = !data.allowed_roles?.[f] || data.allowed_roles[f].includes(role);
+                  return (
+                    <td key={f} style={{ textAlign: "center" }}>
+                      {allowed ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`${data.labels[f]} for ${ROLE_LABELS[role] || role}`}
+                          style={{ width: 18, height: 18, cursor: "pointer" }}
+                          checked={(perms[role] || []).includes(f)}
+                          onChange={() => toggle(role, f)}
+                        />
+                      ) : (
+                        <span style={{ color: "var(--ink-400, #94a3b8)" }} title="Not available for this role">—</span>
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>

@@ -82,12 +82,22 @@ ROLE_ALIASES = {
 USER_MANAGER_ROLES = {"chairman"}
 # Features whose visibility the chairman controls per role (Profile is always on;
 # Users/permissions are chairman-only regardless).
-FEATURES = ["dashboard", "reviews", "performance", "reports"]
+FEATURES = ["dashboard", "reviews", "performance", "reports", "pnl", "meetings", "company"]
 FEATURE_LABELS = {"dashboard": "Dashboard", "reviews": "Employee Review",
-                  "performance": "Performance", "reports": "Reports"}
+                  "performance": "Performance", "reports": "Reports", "pnl": "Profit & Loss",
+                  "meetings": "Review Meetings", "company": "About Surishi"}
 # Features a role does not get until the chairman turns them on in the
 # Feature Access matrix (Employee Review shows each employee's sales and CTC)
 FEATURES_DEFAULT_OFF = {"reviews"}
+# Features only some roles can ever have. The chairman can switch them off for
+# those roles in Feature Access but cannot give them to anyone else.
+FEATURE_ROLE_LIMITS = {
+    "pnl": {"ceo", "general_manager", "marketing_head"},
+    "meetings": {"ceo", "hr"},
+}
+# The features a saved Feature Access matrix covered before it recorded its own
+# list; a feature added since then starts at its default for every role
+LEGACY_FEATURES = ["dashboard", "reviews", "performance", "reports"]
 CATEGORIES = ["task", "sales_collection", "target"]
 STATUSES = ["pending", "in_progress", "completed"]
 HEADS = ["company", "scientific_inputs", "engagement"]
@@ -277,28 +287,42 @@ async def require_user_manager(user: dict = Depends(get_current_user)) -> dict:
 # ------------------- Feature access (chairman-controlled) -------------------
 async def get_feature_permissions() -> dict:
     """Role -> list of visible features. Roles the chairman has not set get every
-    feature except FEATURES_DEFAULT_OFF."""
+    feature except FEATURES_DEFAULT_OFF, within FEATURE_ROLE_LIMITS."""
     doc = await db.app_meta.find_one({"key": "feature_permissions"})
     stored = (doc or {}).get("value") or {}
+    known = (doc or {}).get("features_known") or LEGACY_FEATURES
     out = {}
     for role in ROLES:
         if role == "chairman":
             out[role] = list(FEATURES)  # chairman always sees everything
-        else:
-            feats = stored.get(role)
-            out[role] = [f for f in feats if f in FEATURES] if isinstance(feats, list) else default_features()
+            continue
+        feats = stored.get(role)
+        if not isinstance(feats, list):
+            out[role] = default_features(role)
+            continue
+        chosen = set(feats) | {f for f in default_features(role) if f not in known}
+        out[role] = [f for f in FEATURES if f in chosen and feature_allowed(role, f)]
     return out
 
 
-def default_features() -> list:
-    return [f for f in FEATURES if f not in FEATURES_DEFAULT_OFF]
+def feature_allowed(role: Optional[str], feature: str) -> bool:
+    limit = FEATURE_ROLE_LIMITS.get(feature)
+    return role == "chairman" or limit is None or role in limit
+
+
+def default_features(role: Optional[str] = None) -> list:
+    return [f for f in FEATURES if f not in FEATURES_DEFAULT_OFF and feature_allowed(role, f)]
 
 
 async def features_for_user(user: dict) -> list:
     if user.get("role") == "chairman":
         return list(FEATURES)
     perms = await get_feature_permissions()
-    return perms.get(user.get("role"), default_features())
+    return perms.get(user.get("role"), default_features(user.get("role")))
+
+
+async def has_feature(user: dict, feature: str) -> bool:
+    return user.get("role") == "chairman" or feature in await features_for_user(user)
 
 
 def require_feature(feature: str):
@@ -893,6 +917,9 @@ async def get_permissions(admin: dict = Depends(require_user_manager)):
         "labels": FEATURE_LABELS,
         "roles": [r for r in ROLES if r != "chairman"],
         "role_labels": {r: r.replace("_", " ").title() for r in ROLES},
+        # Roles each feature can be given to (null: any role)
+        "allowed_roles": {f: sorted(FEATURE_ROLE_LIMITS[f]) if f in FEATURE_ROLE_LIMITS else None
+                          for f in FEATURES},
         "permissions": {r: v for r, v in (await get_feature_permissions()).items() if r != "chairman"},
     }
 
@@ -902,10 +929,10 @@ async def set_permissions(req: PermissionsUpdate, admin: dict = Depends(require_
     cleaned = {}
     for role, feats in (req.permissions or {}).items():
         if role in ROLES and role != "chairman":
-            cleaned[role] = [f for f in (feats or []) if f in FEATURES]
+            cleaned[role] = [f for f in (feats or []) if f in FEATURES and feature_allowed(role, f)]
     await db.app_meta.update_one(
         {"key": "feature_permissions"},
-        {"$set": {"key": "feature_permissions", "value": cleaned,
+        {"$set": {"key": "feature_permissions", "value": cleaned, "features_known": FEATURES,
                   "updated_at": datetime.now(timezone.utc).isoformat(),
                   "updated_by": admin.get("name")}},
         upsert=True,
@@ -2111,7 +2138,7 @@ def pnl_employees(reviews: List[dict]) -> List[dict]:
 
 
 async def require_pnl_viewer(user: dict = Depends(get_current_user)) -> dict:
-    if user.get("role") not in USER_MANAGER_ROLES | PNL_LIMITED_ROLES:
+    if not await has_feature(user, "pnl"):  # Feature Access, within CEO / GM / Marketing Head
         raise HTTPException(status_code=403, detail="Your role does not have access to Profit & Loss")
     return user
 
@@ -2345,8 +2372,12 @@ class MeetingCreate(BaseModel):
     minutes: str = Field(min_length=10, max_length=50000)
 
 
+async def can_see_meetings(user: dict) -> bool:
+    return user.get("role") in MEETING_ROLES and await has_feature(user, "meetings")
+
+
 async def require_meeting_role(user: dict = Depends(get_current_user)) -> dict:
-    if user.get("role") not in MEETING_ROLES:
+    if not await can_see_meetings(user):
         raise HTTPException(status_code=403, detail="Review meetings are for the chairman, CEO and HR only")
     return user
 
@@ -2593,7 +2624,7 @@ COMPANY_PROFILE_DEFAULT = {
 
 
 @api_router.get("/company")
-async def get_company_profile(user: dict = Depends(get_current_user)):
+async def get_company_profile(user: dict = Depends(require_feature("company"))):
     doc = await db.app_meta.find_one({"key": "company_profile"}, {"_id": 0})
     value = {**COMPANY_PROFILE_DEFAULT, **((doc or {}).get("value") or {})}
     return {**value, "updated_at": (doc or {}).get("updated_at"), "updated_by": (doc or {}).get("updated_by"),
@@ -2642,7 +2673,7 @@ async def upload_company_brochure(file: UploadFile = File(...), user: dict = Dep
 
 
 @api_router.get("/company/brochure")
-async def get_company_brochure(user: dict = Depends(get_current_user)):
+async def get_company_brochure(user: dict = Depends(require_feature("company"))):
     from fastapi.responses import Response
     doc = await db.company_files.find_one({"key": "brochure"})
     if not doc:
@@ -2855,7 +2886,7 @@ async def upload_reviews(file: UploadFile = File(...), user: dict = Depends(requ
 async def reviews_report(month: Optional[str] = None, user: dict = Depends(require_feature("reviews"))):
     """Each employee's review for a month (latest by default), low performers first."""
     data = {**await review_month(month, user), "can_upload": user["role"] in ADMIN_ROLES}
-    if user.get("role") in MEETING_ROLES:  # what review meetings said about each employee
+    if await can_see_meetings(user):  # what review meetings said about each employee
         notes = await meeting_notes_for_month(data["month"])
         for e in data["employees"]:
             e["meeting_notes"] = notes.get(name_key(e["name"]), [])
@@ -2954,19 +2985,6 @@ def summarize(tasks: List[dict]):
             "pending": pending, "overdue": overdue, "completion_rate": rate}
 
 
-def group_summary(tasks: List[dict], key: str):
-    groups = {}
-    for t in tasks:
-        k = t.get(key) or "Unassigned"
-        groups.setdefault(k, []).append(t)
-    out = []
-    for name, items in groups.items():
-        s = summarize(items)
-        out.append({"name": name, **s})
-    out.sort(key=lambda x: (-x["total"], x["name"]))
-    return out
-
-
 def sales_summary(tasks: List[dict]):
     sales_tasks = [t for t in tasks if t["category"] in ("sales_collection", "target")]
     target_total = sum(t.get("target_amount") or 0 for t in sales_tasks)
@@ -3008,53 +3026,222 @@ async def dashboard(user: dict = Depends(require_feature("dashboard"))):
     }
 
 
-HEAD_LABELS = {"company": "Company", "scientific_inputs": "Scientific Inputs",
-               "engagement": "Engagement", "Unassigned": "Unassigned"}
+REPORT_TREND_MONTHS = 6
 
 
-async def build_report(period: str, user: dict) -> dict:
-    if period not in ("week", "month", "quarter"):
-        period = "month"
-    start, end = period_range(period)
-    tasks = visible_tasks(user, await db.tasks.find(
-        {"due_date": {"$gte": start, "$lte": end}}, {"_id": 0, "photos": 0}).to_list(5000))
+def review_group_row(name: str, emps: List[dict], show_money: bool) -> dict:
+    """One HQ's or designation's line in the report. Sales and cost totals are
+    for the chairman only; everyone with access sees sales as a % of cost."""
+    def mean(field):
+        vals = [e[field] for e in emps if e[field] is not None]
+        return round(sum(vals) / len(vals), 1) if vals else None
+    paired = [e for e in emps if e["sales"] is not None and e["cost"] is not None]
+    sales = sum(e["sales"] for e in paired)
+    cost = sum(e["cost"] for e in paired)
     return {
-        "period": period,
-        "range": {"start": start, "end": end},
-        "kpis": summarize(tasks),
-        "by_hq": group_summary(tasks, "hq"),
-        "by_assignee": group_summary(tasks, "assignee"),
-        "by_role": group_summary(tasks, "role"),
-        "by_frequency": group_summary(tasks, "frequency"),
-        "by_activity_category": group_summary(tasks, "activity_category"),
-        "by_head": group_summary(tasks, "head"),
-        "sales": sales_summary(tasks),
+        "name": name, "employees": len(emps),
+        "low_performers": sum(1 for e in emps if e["low_performer"]),
+        "sales": round(sum(e["sales"] for e in emps if e["sales"] is not None), 2) if show_money else None,
+        "cost": round(sum(e["cost"] for e in emps if e["cost"] is not None), 2) if show_money else None,
+        "sales_to_cost_pct": round(sales / cost * 100, 1) if cost else None,
+        "avg_calls": mean("avg_calls"), "avg_hours": mean("avg_hours"),
+        "avg_tp_deviation_pct": mean("tp_deviation_pct"),
     }
 
 
+def review_groups(emps: List[dict], key: str, show_money: bool) -> List[dict]:
+    groups = {}
+    for e in emps:
+        groups.setdefault(e.get(key) or "Unassigned", []).append(e)
+    rows = [review_group_row(name, items, show_money) for name, items in groups.items()]
+    rows.sort(key=lambda r: (r["name"] == "Unassigned", -r["employees"], r["name"].lower()))
+    return rows
+
+
+async def build_report(month: Optional[str], user: dict) -> dict:
+    """The monthly Employee Review report: summary, HQ- and designation-wise
+    tables, low performers, a few months' trend and, for those who may see
+    them, employee P&L and what review meetings raised."""
+    if not await has_feature(user, "reviews"):
+        raise HTTPException(status_code=403, detail="Reports are built from Employee Review. Ask the Chairman "
+                                                    "to turn on Employee Review for your role in Feature Access.")
+    rv = await review_month(month, user)
+    month, emps = rv["month"], rv["employees"]
+    chairman = user.get("role") == "chairman"
+
+    trend = []
+    for m in sorted(rv["months"][:REPORT_TREND_MONTHS]):
+        rows = [review_metrics(d) for d in await db.employee_reviews.find({"month": m}, {"_id": 0}).to_list(5000)]
+        row = review_group_row(m, rows, chairman)
+        trend.append({"month": m, **{k: row[k] for k in ("employees", "low_performers", "sales",
+                                                          "sales_to_cost_pct", "avg_calls", "avg_hours",
+                                                          "avg_tp_deviation_pct")}})
+
+    pnl = None
+    if month and await has_feature(user, "pnl"):
+        rows = pnl_employees(await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000))
+        if not chairman:
+            rows = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in rows]
+        pnl = {"full": chairman, "employees": len(rows),
+               "in_profit": sum(1 for r in rows if r["profit"] >= 0),
+               "in_loss": sum(1 for r in rows if r["profit"] < 0),
+               "top": [r for r in rows if r["profit"] >= 0][:5], "bottom": [r for r in reversed(rows) if r["profit"] < 0][:5]}
+
+    meetings = None
+    if month and await can_see_meetings(user):
+        docs = await db.review_meetings.find({"month": month}, {"_id": 0, "minutes": 0}).to_list(500)
+        notes = await meeting_notes_for_month(month)
+        points = [p for ps in notes.values() for p in ps]
+        meetings = {
+            "count": len(docs),
+            "by_level": {lvl: sum(1 for d in docs if d.get("level") == lvl) for lvl in MEETING_LEVELS},
+            "level_labels": MEETING_LEVELS,
+            "employees_discussed": len(notes),
+            "sentiments": {s: sum(1 for p in points if p.get("sentiment") == s) for s in MEETING_SENTIMENTS},
+            "concerns": [{k: p.get(k) for k in ("employee", "hq", "summary", "concerns", "action_items",
+                                                 "meeting", "meeting_date")}
+                         for p in points if p.get("sentiment") == "concern" or p.get("concerns")][:50],
+        }
+
+    return {
+        "month": month, "months": rv["months"], "summary": rv["summary"], "thresholds": rv["thresholds"],
+        "show_money": chairman,
+        "by_hq": review_groups(emps, "hq", chairman),
+        "by_designation": review_groups(emps, "designation", chairman),
+        "low_performers": [{k: e[k] for k in ("name", "designation", "hq", "avg_calls", "avg_hours",
+                                               "tp_deviation_pct", "reasons")}
+                           for e in emps if e["low_performer"]],
+        "trend": trend, "pnl": pnl, "meetings": meetings,
+    }
+
+
+def report_month_label(month: Optional[str]) -> str:
+    if not month:
+        return "No data"
+    y, m = month.split("-")
+    return f"{['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][int(m) - 1]} {y}"
+
+
+def fmt_num(v, suffix="") -> str:
+    if v is None:
+        return "-"
+    return f"{v:,.0f}{suffix}" if abs(v) >= 100 else f"{v:g}{suffix}"
+
+
+def report_tables(data: dict) -> List[tuple]:
+    """(title, header row, rows) for every section, shared by the PDF and Excel."""
+    money = data["show_money"]
+    out = []
+    s = data["summary"]
+    head = ["Employees", "Low Performers", "Avg Calls/Day", "Avg Hours/Day", "Avg TP Deviation %"]
+    row = [s["employees"], s["low_performers"], s["avg_calls"], s["avg_hours"], s["avg_tp_deviation_pct"]]
+    if money:
+        head.append("Total Sales")
+        row.append(s["total_sales"])
+    out.append(("Summary", head, [row]))
+    rc = s.get("reason_counts") or {}
+    out.append(("Why employees were flagged", ["Reason", "Employees"], [
+        [f"Avg doctor calls below {data['thresholds']['avg_calls']}/day", rc.get("calls", 0)],
+        [f"Avg hours below {data['thresholds']['avg_hours']}/day", rc.get("hours", 0)],
+        ["Sales below CTC + expenses", rc.get("sales", 0)]]))
+
+    def group_table(title, rows, label):
+        head = [label, "Employees", "Low Performers"] + (["Sales", "CTC + Expenses"] if money else []) + \
+               ["Sales % of Cost", "Avg Calls", "Avg Hours", "TP Dev %"]
+        body = [[r["name"], r["employees"], r["low_performers"]] + ([r["sales"], r["cost"]] if money else []) +
+                [r["sales_to_cost_pct"], r["avg_calls"], r["avg_hours"], r["avg_tp_deviation_pct"]] for r in rows]
+        if body:
+            out.append((title, head, body))
+    group_table("HQ-wise", data["by_hq"], "HQ")
+    group_table("Designation-wise", data["by_designation"], "Designation")
+    if data["low_performers"]:
+        out.append(("Low Performers", ["Employee", "Designation", "HQ", "Avg Calls", "Avg Hours", "TP Dev %", "Reasons"],
+                    [[e["name"], e["designation"], e["hq"], e["avg_calls"], e["avg_hours"], e["tp_deviation_pct"],
+                      "; ".join(e["reasons"])] for e in data["low_performers"]]))
+    if len(data["trend"]) > 1:
+        head = ["Month", "Employees", "Low Performers"] + (["Sales"] if money else []) + \
+               ["Sales % of Cost", "Avg Calls", "Avg Hours", "TP Dev %"]
+        out.append(("Month-on-month trend", head, [
+            [report_month_label(t["month"]), t["employees"], t["low_performers"]] + ([t["sales"]] if money else []) +
+            [t["sales_to_cost_pct"], t["avg_calls"], t["avg_hours"], t["avg_tp_deviation_pct"]] for t in data["trend"]]))
+    pnl = data.get("pnl")
+    if pnl and pnl["employees"]:
+        full = pnl["full"]
+        head = ["Employee", "Designation", "HQ"] + (["Collection", "Expenditure"] if full else []) + ["Profit / Loss"]
+
+        def prow(r):
+            return [r["name"], r["designation"], r["hq"]] + ([r["collection"], r["expenditure"]] if full else []) + [r["profit"]]
+        out.append((f"Employee P&L: most profitable ({pnl['in_profit']} in profit, {pnl['in_loss']} in loss)", head,
+                    [prow(r) for r in pnl["top"]]))
+        if pnl["bottom"]:
+            out.append(("Employee P&L: biggest losses", head, [prow(r) for r in pnl["bottom"]]))
+    mt = data.get("meetings")
+    if mt and mt["count"]:
+        out.append(("Review meetings", ["Meetings", "HQ reviews", "BM / ABM reviews", "Employees discussed",
+                                        "Positive", "Neutral", "Concern"],
+                    [[mt["count"], mt["by_level"].get("hq", 0), mt["by_level"].get("team", 0),
+                      mt["employees_discussed"], mt["sentiments"]["positive"], mt["sentiments"]["neutral"],
+                      mt["sentiments"]["concern"]]]))
+        if mt["concerns"]:
+            out.append(("Concerns raised in review meetings (AI)", ["Employee", "Meeting", "Concerns", "Action items"],
+                        [[c["employee"], c["meeting"], "; ".join(c.get("concerns") or []) or c.get("summary"),
+                          "; ".join(c.get("action_items") or [])] for c in mt["concerns"]]))
+    return out
+
+
 @api_router.get("/reports")
-async def reports(period: str = "month", user: dict = Depends(require_feature("reports"))):
-    return await build_report(period, user)
+async def reports(month: Optional[str] = None, user: dict = Depends(require_feature("reports"))):
+    return await build_report(month, user)
+
+
+@api_router.get("/reports/excel")
+async def reports_excel(month: Optional[str] = None, user: dict = Depends(require_feature("reports"))):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from fastapi.responses import Response
+    data = await build_report(month, user)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = report_month_label(data["month"])[:31]
+    ws.append([f"Surishi Employee Review Report: {report_month_label(data['month'])}"])
+    ws["A1"].font = Font(bold=True, size=14)
+    for title, head, rows in report_tables(data):
+        ws.append([])
+        ws.append([title])
+        ws.cell(ws.max_row, 1).font = Font(bold=True, size=12, color="0055A4")
+        ws.append(head)
+        for c in ws[ws.max_row]:
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill("solid", fgColor="0055A4")
+        for r in rows:
+            ws.append(r)
+    ws.column_dimensions["A"].width = 30
+    for col in "BCDEFGHIJ":
+        ws.column_dimensions[col].width = 16
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(content=buf.getvalue(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="surishi_report_{data["month"] or "empty"}.xlsx"'})
 
 
 @api_router.get("/reports/pdf")
-async def reports_pdf(period: str = "month", user: dict = Depends(require_feature("reports"))):
+async def reports_pdf(month: Optional[str] = None, user: dict = Depends(require_feature("reports"))):
     from fastapi.responses import Response
     from reportlab.lib.pagesizes import A4
     from reportlab.lib import colors as rl
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether
+    from xml.sax.saxutils import escape
 
-    data = await build_report(period, user)
-    kpis = data["kpis"]
-    sales = data["sales"]
+    data = await build_report(month, user)
 
     buf = BytesIO()
     doc = SimpleDocTemplate(
         buf, pagesize=A4,
-        leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
-        title=f"Surishi Marketing Report - {period.title()}",
+        leftMargin=14 * mm, rightMargin=14 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+        title=f"Surishi Employee Review Report - {report_month_label(data['month'])}",
     )
     styles = getSampleStyleSheet()
     brand = rl.HexColor("#0055A4")
@@ -3062,17 +3249,18 @@ async def reports_pdf(period: str = "month", user: dict = Depends(require_featur
     title_style = ParagraphStyle("T", parent=styles["Title"], textColor=brand, fontSize=18, spaceAfter=2)
     sub_style = ParagraphStyle("S", parent=styles["Normal"], textColor=rl.HexColor("#64748B"), fontSize=10)
     h2 = ParagraphStyle("H2", parent=styles["Heading2"], textColor=brand, fontSize=13, spaceBefore=14, spaceAfter=6)
+    cell = ParagraphStyle("C", parent=styles["Normal"], fontSize=8, leading=10)
 
-    period_label = {"week": "Weekly", "month": "Monthly", "quarter": "Quarterly"}[data["period"]]
     story = [
         Paragraph("Surishi Pharmaceuticals", title_style),
-        Paragraph(f"Marketing Execution — {period_label} Report", styles["Heading3"]),
+        Paragraph(f"Employee Review Report: {report_month_label(data['month'])}", styles["Heading3"]),
         Paragraph(
-            f"Period: {data['range']['start']} to {data['range']['end']} &nbsp;·&nbsp; "
-            f"Generated: {datetime.now(timezone.utc).strftime('%d %b %Y, %H:%M UTC')} &nbsp;·&nbsp; surishi.in",
+            f"Generated: {datetime.now(timezone.utc).strftime('%d %b %Y, %H:%M UTC')} &nbsp;·&nbsp; "
+            f"Low performer: avg calls below {data['thresholds']['avg_calls']}/day, avg hours below "
+            f"{data['thresholds']['avg_hours']}/day, or sales below CTC + expenses",
             sub_style,
         ),
-        Spacer(1, 10),
+        Spacer(1, 6),
     ]
 
     def styled_table(rows, col_widths=None, header_bg=brand):
@@ -3081,51 +3269,26 @@ async def reports_pdf(period: str = "month", user: dict = Depends(require_featur
             ("BACKGROUND", (0, 0), (-1, 0), header_bg),
             ("TEXTCOLOR", (0, 0), (-1, 0), rl.white),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
             ("GRID", (0, 0), (-1, -1), 0.5, rl.HexColor("#CBD5E1")),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [rl.white, rl.HexColor("#F8FAFC")]),
-            ("TOPPADDING", (0, 0), (-1, -1), 5),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
         ]))
         return t
 
-    story.append(Paragraph("Key Metrics", h2))
-    story.append(styled_table([
-        ["Total Tasks", "Completed", "In Progress", "Pending", "Overdue", "Completion %"],
-        [str(kpis["total"]), str(kpis["completed"]), str(kpis["in_progress"]),
-         str(kpis["pending"]), str(kpis["overdue"]), f"{kpis['completion_rate']}%"],
-    ]))
-
-    story.append(Paragraph("Sales Collection vs Target", h2))
-    story.append(styled_table([
-        ["Target Total", "Collected Total", "Achievement %", "Sales Items"],
-        [f"Rs. {sales['target_total']:,.0f}", f"Rs. {sales['collected_total']:,.0f}",
-         f"{sales['achievement_pct']}%", str(sales["count"])],
-    ], header_bg=gold))
-
-    for key, label in (("by_activity_category", "Activity Category-wise Performance"),
-                       ("by_head", "Activity Head-wise Performance"), ("by_hq", "HQ-wise Performance"),
-                       ("by_assignee", "Assignee-wise Performance"),
-                       ("by_role", "Role-wise Performance"), ("by_frequency", "Frequency-wise Performance")):
-        rows = data.get(key) or []
-        if not rows:
-            continue
-        story.append(Paragraph(label, h2))
-        table_rows = [["Name", "Total", "Completed", "In Progress", "Pending", "Overdue", "Rate"]]
+    if not data["month"]:
+        story.append(Paragraph("No Employee Review sheet has been uploaded yet.", styles["Normal"]))
+    for i, (title, head, rows) in enumerate(report_tables(data) if data["month"] else []):
+        body = [[Paragraph(escape(str(h)), ParagraphStyle("HH", parent=cell, textColor=rl.white,
+                                                           fontName="Helvetica-Bold")) for h in head]]
         for r in rows:
-            if key == "by_head":
-                display = HEAD_LABELS.get(r["name"], r["name"])
-            elif key == "by_frequency":
-                display = FREQUENCY_LABELS.get(r["name"], r["name"])
-            else:
-                display = r["name"]
-            table_rows.append([
-                Paragraph(str(display), styles["Normal"]),
-                str(r["total"]), str(r["completed"]), str(r["in_progress"]),
-                str(r["pending"]), str(r["overdue"]), f"{r['completion_rate']}%",
-            ])
-        story.append(styled_table(table_rows, col_widths=[60 * mm, None, None, None, None, None, None]))
+            body.append([Paragraph(escape(v) if isinstance(v, str) else fmt_num(v), cell) for v in r])
+        # Keep each heading with the start of its table
+        story.append(KeepTogether([Paragraph(escape(title), h2),
+                                   styled_table(body, header_bg=gold if i % 2 else brand)]))
 
     # ---------- Performance data (latest month) ----------
     perf_months = await db.brand_performance.distinct("month")
@@ -3218,7 +3381,7 @@ async def reports_pdf(period: str = "month", user: dict = Depends(require_featur
 
     doc.build(story)
     pdf_bytes = buf.getvalue()
-    filename = f"surishi_{period}_report_{data['range']['start']}.pdf"
+    filename = f"surishi_report_{data['month'] or 'empty'}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
