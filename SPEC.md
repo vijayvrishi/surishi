@@ -346,15 +346,68 @@ in the month, **average hours per day present**, **average doctor calls per
 day present**, TP deviated days and **TP deviation % = TP deviated days ÷
 days present**.
 
-**Low performer** — any one of:
-- average doctor calls below **6** a day (`REVIEW_MIN_AVG_CALLS`);
-- average hours below **6** a day (`REVIEW_MIN_AVG_HOURS`);
-- sales below the employee's own **CTC + expenses**.
+**Territory target.** Each employee is matched to their row in that month's
+Performance territory sheet (same name, letters only; the HQ decides between
+two people of one name) for their target, secondary sales, achievement % and
+region. While the territory month is still running the achievement is shown
+"to week N" but is not judged.
 
-A rule is checked only when its figures are in the sheet. Exactly 6 meets the
-minimum. The page (`/reviews`) lists low performers first with the reasons,
-highlights the failing figures, and has summary cards, a low-performers
-filter and search.
+**Low performer** — any one of:
+- average doctor calls below the minimum for their designation (default **6**
+  a day);
+- average hours below the minimum (default **6** a day);
+- sales below the employee's own **CTC + expenses**;
+- secondary sales below the minimum **% of territory target** (default
+  **60%**), once the month's territory sheet is complete.
+
+A rule is checked only when its figures are in the sheet. Exactly the minimum
+meets it. **Minimums per designation**: the chairman sets the defaults and,
+optionally, other minimums for each designation (KAM, BM, ABM, …) on Users &
+Access ("Employee Review Minimums"; `GET/PUT /api/reviews/rules`, stored in
+`app_meta` `review_rules`).
+
+**Score** out of 100: target achievement 40%, doctor calls 20%, hours 15%,
+tour plan kept (100 − TP deviation %) 15%, sales vs cost 10%. Each part is
+0–100 (calls and hours against the minimum, capped at 100); parts with no
+figures are left out and the rest re-weighted; achievement counts only once
+the territory month is complete. Grade A 85+, B 70+, C 50+, D below 50; a low
+performer is graded C at best. **Ranks** by score: overall, within designation
+and within HQ.
+
+**Last months**: each employee's score and low/OK for up to 6 months (a small
+line in the list), and how many months in a row they have been a low
+performer; **2+ months running** is flagged and sorted first.
+
+The page (`/reviews`) lists low performers first (repeat ones first, then
+lowest score), with filters All / Low performers / Low 2+ months / Not yet
+addressed, sort and search; summary cards (average score, repeat low
+performers, low performers addressed, average target achieved). Clicking an
+employee opens their score breakdown, last months, managers' remarks and —
+for the chairman, CEO and HR — meeting notes, last month's action items and
+the AI summary.
+
+**Managers' remarks**: anyone who can see Employee Review can add a remark and
+an improvement plan to an employee's month (`review_comments`); the writer or
+the chairman can delete it. A low performer with a remark counts as
+**addressed**.
+
+**AI (chairman, CEO and HR)**, using the same model and key as Review Meetings,
+stored per employee and month in `review_ai`:
+- **Were last month's action items met?** The action items the AI picked out of
+  last month's review meetings are checked against this month's figures:
+  met / partly / not met / can't tell, with the figure used. Runs by itself
+  after a review sheet is uploaded (when last month has analysed meetings) and
+  on demand (`POST /api/reviews/ai?kind=followups`).
+- **Summary per employee**: a short note — summary, strengths, gaps and 1–2
+  focus actions for next month — from all their figures, meeting notes,
+  follow-ups and remarks (`POST /api/reviews/ai?kind=summaries`).
+
+**My Scorecard** (`/my-review`, feature "my_review", on by default and only for
+KAM, BM, AGM, PE and GM): a field employee sees their own review only —
+matched by their login name (and HQ when two share a name) — with score,
+grade, rank within designation and HQ, what to improve, figures against their
+minimums, last months and their manager's remarks (`GET /api/reviews/me`).
+Meeting notes, AI notes and other employees' figures are never shown there.
 
 Access: the "Employee Review" feature in the Feature Access matrix (off by
 default). Of those who can see it, admins (chairman, marketing head, deputy
@@ -438,13 +491,14 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Review meetings | chairman, CEO, HR: `GET/POST /api/meetings`, `POST /api/meetings/{id}/analyse`, `DELETE /api/meetings/{id}` (chairman or poster) |
 | Company profile | with the feature: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?month=`, `GET /api/reports/pdf?month=`, `GET /api/reports/excel?month=` (Reports + Employee Review features), `GET /api/meta/filters` |
+| Employee Review | `GET /api/reviews`, `POST /api/reviews/upload`, `GET /api/reviews/template`, `GET/PUT /api/reviews/rules`, `POST/DELETE /api/reviews/comments`, `POST /api/reviews/ai`, `GET /api/reviews/me` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/overview?month=` (the Performance page), `GET /api/performance/months|brands|territories|management|growth` |
 | Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
 
 `/login`, `/register` (public) · `/` dashboard · `/reviews` (Employee Review) · `/tasks/:id` (`/tasks` redirects to `/reviews`) ·
-`/reports` · `/performance` · `/company` (About Surishi) · `/meetings` (chairman, CEO, HR) · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
+`/reports` · `/my-review` (My Scorecard, field staff) · `/performance` · `/company` (About Surishi) · `/meetings` (chairman, CEO, HR) · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
 
 ## 7. Operations Runbook
 

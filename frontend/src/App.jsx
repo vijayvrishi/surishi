@@ -6,6 +6,7 @@ import Login from "./pages/Login";
 import Register from "./pages/Register";
 import Dashboard from "./pages/Dashboard";
 import Reviews from "./pages/Reviews";
+import MyScorecard from "./pages/MyScorecard";
 import TaskDetail from "./pages/TaskDetail";
 import Reports from "./pages/Reports";
 import Performance from "./pages/Performance";
@@ -33,6 +34,7 @@ function UserManagerRoute({ children }) {
 const FEATURE_PATHS = [
   ["dashboard", "/"],
   ["reviews", "/reviews"],
+  ["my_review", "/my-review"],
   ["performance", "/performance"],
   ["reports", "/reports"],
   ["company", "/company"],
@@ -95,6 +97,7 @@ function AppRoutes() {
       >
         <Route path="/" element={<FeatureRoute feature="dashboard"><Dashboard /></FeatureRoute>} />
         <Route path="/reviews" element={<FeatureRoute feature="reviews"><Reviews /></FeatureRoute>} />
+        <Route path="/my-review" element={<FeatureRoute feature="my_review"><MyScorecard /></FeatureRoute>} />
         <Route path="/tasks" element={<Navigate to="/reviews" replace />} />
         <Route path="/tasks/:id" element={<TaskRoute><TaskDetail /></TaskRoute>} />
         <Route path="/reports" element={<FeatureRoute feature="reports"><FeatureRoute feature="reviews"><Reports /></FeatureRoute></FeatureRoute>} />

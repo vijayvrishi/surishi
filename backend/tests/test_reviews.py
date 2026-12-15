@@ -165,13 +165,13 @@ class TestEndpoints:
         assert r.json()["inserted_count"] == 3
         data = api.get("/api/reviews", headers=head).json()
         assert data["month"] == "2026-09" and data["can_upload"] is True
-        assert [e["name"] for e in data["employees"]] == ["Meena", "Ravi", "Kiran"]  # low performers first
+        assert [e["name"] for e in data["employees"]] == ["Ravi", "Meena", "Kiran"]  # low performers first, lowest score first
         ravi = next(e for e in data["employees"] if e["name"] == "Ravi")
         assert ravi["reasons"] == ["Avg hours 5.5/day (below 6)", "Sales below CTC + expenses"]
         assert ravi["tp_deviation_pct"] == 50.0
         s = data["summary"]
         assert (s["employees"], s["low_performers"], s["total_sales"]) == (3, 2, 810000)
-        assert s["reason_counts"] == {"calls": 1, "hours": 1, "sales": 1}
+        assert s["reason_counts"] == {"calls": 1, "hours": 1, "sales": 1, "target": 0}
 
     def test_reupload_replaces_month(self, api):
         head = api.add_user("chairman")
@@ -236,7 +236,7 @@ class TestDashboard:
         assert d["company"]["name"] == "Surishi Pharmaceuticals"
         rv = d["reviews"]
         assert rv["month"] == "2026-09" and rv["summary"]["low_performers"] == 2
-        assert [e["name"] for e in rv["low_performers"]] == ["Meena", "Ravi"]
+        assert [e["name"] for e in rv["low_performers"]] == ["Ravi", "Meena"]
         assert "kpis" in d and "recent_tasks" in d  # task cards still there
 
     def test_no_review_access_no_review_data(self, api):
