@@ -9,6 +9,8 @@ const USER_MANAGER_ROLES = new Set(["chairman"]);
 const TASK_CREATOR_ROLES = new Set([...ADMIN_ROLES, "ceo"]);
 // Roles that see Profit & Loss: the chairman in full; the others profit/loss only
 const PNL_ROLES = new Set([...USER_MANAGER_ROLES, "ceo", "general_manager", "marketing_head"]);
+// Roles that post and read review-meeting minutes (and see the AI's notes in Employee Review)
+const MEETING_ROLES = new Set(["chairman", "ceo", "hr"]);
 
 // Used only if the features call fails; Employee Review stays hidden until the server says otherwise
 const ALL_FEATURES = ["dashboard", "performance", "reports"];
@@ -71,6 +73,7 @@ export function AuthProvider({ children }) {
   const isAdmin = !!user && ADMIN_ROLES.has(user.role);
   const isUserManager = !!user && USER_MANAGER_ROLES.has(user.role);
   const canSeePnl = !!user && PNL_ROLES.has(user.role);
+  const canSeeMeetings = !!user && MEETING_ROLES.has(user.role);
   const canCreateTasks = !!user && TASK_CREATOR_ROLES.has(user.role);
   const hasFeature = useCallback(
     (f) => !user || user.role === "chairman" || features.includes(f),
@@ -79,7 +82,7 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, setUser, loading, login, register, logout, isAdmin, isUserManager, canSeePnl, canCreateTasks, features, hasFeature, loadFeatures }}
+      value={{ user, setUser, loading, login, register, logout, isAdmin, isUserManager, canSeePnl, canSeeMeetings, canCreateTasks, features, hasFeature, loadFeatures }}
     >
       {children}
     </AuthContext.Provider>
@@ -102,6 +105,7 @@ export const ROLES = [
   "agm",
   "business_manager",
   "kam",
+  "hr",
 ];
 
 export const ROLE_LABELS = {
@@ -114,4 +118,5 @@ export const ROLE_LABELS = {
   agm: "AGM",
   business_manager: "Business Manager",
   kam: "KAM",
+  hr: "HR",
 };

@@ -163,6 +163,7 @@ export default function Reviews() {
                     <tr>
                       <th>Employee</th>
                       <th>Review</th>
+                      {data.show_meeting_notes && <th>Meeting Notes (AI)</th>}
                       <th>HQ</th>
                       <th>Sales</th>
                       <th>CTC + Expenses</th>
@@ -199,6 +200,7 @@ export default function Reviews() {
                               <span className="badge" style={{ background: "#dcfce7", color: "#15803d" }}>Meets criteria</span>
                             )}
                           </td>
+                          {data.show_meeting_notes && <td style={{ minWidth: 260 }}><MeetingNotes notes={e.meeting_notes} /></td>}
                           <td>{e.hq || "—"}</td>
                           <td style={lowSales ? BAD : undefined}>{rupees(e.sales)}</td>
                           <td title={e.cost != null ? `CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)}` : undefined}>
@@ -230,6 +232,39 @@ export default function Reviews() {
           onDone={() => load(month)}
         />
       )}
+    </div>
+  );
+}
+
+const SENTIMENT_STYLE = {
+  positive: { background: "#dcfce7", color: "#15803d", label: "Positive" },
+  neutral: { background: "#e2e8f0", color: "#334155", label: "Neutral" },
+  concern: { background: "#fee2e2", color: "#b91c1c", label: "Concern" },
+};
+
+// What the month's review meetings said about one employee, as picked out by the AI
+export function MeetingNotes({ notes }) {
+  if (!notes || notes.length === 0) return <span style={{ color: "var(--ink-500)", fontSize: 12 }}>—</span>;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      {notes.map((n, i) => {
+        const st = SENTIMENT_STYLE[n.sentiment] || SENTIMENT_STYLE.neutral;
+        return (
+          <div key={i} style={{ fontSize: 12, lineHeight: 1.45 }}>
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <span className="badge" style={{ background: st.background, color: st.color }}>{st.label}</span>
+              <span style={{ color: "var(--ink-500)" }}>{n.meeting}{n.meeting_date ? ` · ${n.meeting_date}` : ""}</span>
+            </div>
+            {n.summary && <div style={{ marginTop: 2 }}>{n.summary}</div>}
+            {n.action_items?.length > 0 && (
+              <div style={{ marginTop: 2 }}><b>Action:</b> {n.action_items.join("; ")}</div>
+            )}
+            {n.concerns?.length > 0 && (
+              <div style={{ marginTop: 2, color: "#b91c1c" }}><b>Concern:</b> {n.concerns.join("; ")}</div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

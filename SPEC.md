@@ -11,7 +11,7 @@ and periodic reporting with PDF export.
 
 ## 2. Users & Roles
 
-Nine roles, JWT email+password auth. All demo accounts seeded on backend startup
+Ten roles, JWT email+password auth. All demo accounts seeded on backend startup
 (see `memory/test_credentials.md`).
 
 | Role | Admin* | User management |
@@ -19,13 +19,13 @@ Nine roles, JWT email+password auth. All demo accounts seeded on backend startup
 | chairman | ✅ | ✅ (exclusive) |
 | marketing_head | ✅ | — |
 | marketing_deputy_head | ✅ | — |
-| product_executive, general_manager, ceo, agm, business_manager, kam | — | — |
+| product_executive, general_manager, ceo, agm, business_manager, kam, hr | — | — |
 
 *Admin = upload Excel sheets, create/delete tasks. The **CEO** can also create
 tasks and upload task sheets (not delete tasks or upload performance sheets).
 
 - **Seniority / task visibility**: chairman > CEO > GM > marketing head = AGM >
-  marketing deputy head > business manager > product executive > KAM
+  marketing deputy head = HR > business manager > product executive > KAM
   (`ROLE_RANK` in `server.py`). A task assigned to a role (its Role/Assignee
   text, e.g. "GM", "AGM / BM") is hidden from users junior to that role — in
   the task list, task detail, dashboard, reports and filters. Tasks with no
@@ -299,6 +299,29 @@ head) upload the sheet and download the template. The total-sales figure
 (page summary and dashboard) is shown to the chairman only; the API leaves it
 out for everyone else.
 
+### 3.11 Review Meetings (minutes of meeting, with AI)
+
+The chairman, CEO and HR post the minutes of each month's review meetings,
+held **HQ-wise** or **BM / ABM-wise** (`/meetings`, "Review Meetings" in the
+sidebar). Each post has the review month, the HQ or BM / ABM, the meeting date,
+attendees and the minutes text (pasted, or loaded from a .txt file).
+
+When minutes are posted, Claude (`claude-opus-5-5`, Anthropic API) reads them
+in the background together with that month's Employee Review list. For every
+employee the minutes discuss it returns a short summary, the action items or
+targets set, the concerns raised and a sentiment (positive / neutral /
+concern), as structured JSON. These points show on the meeting, and in
+Employee Review as a **Meeting Notes (AI)** column against each employee
+(matched by name, for the same month). If the AI step fails or the server has
+no API key, the minutes are still saved, and "Run AI again" retries.
+
+Access (fixed in code, `MEETING_ROLES`): chairman, CEO and HR post and read
+meetings, and only they get the Meeting Notes column in Employee Review (which
+itself still needs the Employee Review feature for that role). Everyone else
+gets 403 and no notes. Minutes can be deleted by the chairman or whoever posted
+them. Stored in `review_meetings`. The API key is `ANTHROPIC_API_KEY` in the
+backend's `.env` (SSM parameter `/surishi/ANTHROPIC_API_KEY`).
+
 ### 3.10 About Surishi (company profile)
 
 Every logged-in user sees `/company` ("About Surishi" in the sidebar): name,
@@ -330,12 +353,12 @@ Browser ── https://app.surishi.in
 - **Frontend**: React 19 + Vite, react-router, recharts, axios. Same-origin
   `/api` calls (no CORS in production). SPA fallback via nginx `try_files`.
 - **Secrets**: AWS SSM Parameter Store (`/surishi/MONGO_URL`, `/surishi/DB_NAME`,
-  `/surishi/JWT_SECRET`; SecureString). EC2 instance role
+  `/surishi/JWT_SECRET`, `/surishi/ANTHROPIC_API_KEY`; SecureString). EC2 instance role
   `surishi-ec2-role` grants read of those parameters + SSM management access.
   No SSH port is open — administration is via AWS SSM Session/Run Command.
 - **TLS**: certbot (Let's Encrypt), auto-renew via `certbot-renew.timer`.
 - **Data collections**: `users`, `tasks`, `brand_performance`,
-  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads`, `employee_reviews`, `company_files` (all keyed by app-level
+  `territory_performance`, `management_dashboard`, `pnl_entries`, `pnl_overheads`, `employee_reviews`, `company_files`, `review_meetings` (all keyed by app-level
   UUID `id`; performance docs keyed by `month` = `YYYY-MM`).
 
 ## 5. API Summary
@@ -348,6 +371,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Users | `GET /api/users`, `GET /api/me/features`; chairman: `PATCH /api/admin/users/{id}`, `POST /api/admin/users/{id}/reset-password`, `DELETE /api/admin/users/{id}`, `GET/DELETE /api/admin/reset-requests[/{id}]`, `GET/PUT /api/admin/permissions`, `DELETE /api/admin/data`, `GET /api/admin/pending-users`, `POST /api/admin/pending-users/{id}/approve`, `DELETE /api/admin/pending-users/{id}` |
 | Tasks | `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/{id}`, `PATCH /api/tasks/{id}/completion` (per-assignee), `POST /api/tasks/upload?replace=` (replace clears prior sheet-sourced tasks), photos: `POST /api/tasks/{id}/photos`, `DELETE /api/tasks/{id}/photos/{photoId}` |
 | Employee Review | with the feature: `GET /api/reviews?month=`; admins with the feature: `POST /api/reviews/upload`, `GET /api/reviews/template` |
+| Review meetings | chairman, CEO, HR: `GET/POST /api/meetings`, `POST /api/meetings/{id}/analyse`, `DELETE /api/meetings/{id}` (chairman or poster) |
 | Company profile | any user: `GET /api/company`, `GET /api/company/brochure` (PDF); chairman: `PUT /api/company`, `POST/DELETE /api/company/brochure` |
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?period=`, `GET /api/reports/pdf?period=`, `GET /api/meta/filters` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/months|brands|territories|management|growth` |
@@ -356,7 +380,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 ## 6. Frontend Routes
 
 `/login`, `/register` (public) · `/` dashboard · `/reviews` (Employee Review) · `/tasks/:id` (`/tasks` redirects to `/reviews`) ·
-`/reports` · `/performance` · `/company` (About Surishi) · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
+`/reports` · `/performance` · `/company` (About Surishi) · `/meetings` (chairman, CEO, HR) · `/profile` · `/pnl` (chairman, CEO, GM, marketing head) · `/users` (chairman only).
 
 ## 7. Operations Runbook
 
