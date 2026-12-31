@@ -116,7 +116,7 @@ class TestMatching:
         ("Amit Verma", "Amit     Verma", 3), ("Sunil Y", "Sunil Yadav", 2), ("Amit", "Amit Kumar", 2),
         ("Ajay Srivastva", "Ajay Srivastava", 1), ("Akash Singh", "Akash Srivastva", 0), ("Ravi", "Kiran", 0),
         ("S B Mishra", "SATYA BRAT MISHRA", 2), ("G srinivas", "SRINIVASA G", 2), ("Laxmi Prasad", "KUSI LAXMI PRASAD", 2),
-        ("Dnyaneshwar Kalyane", "DNYANESHWAR SHRIRANGRAO KALYANE", 2), ("Vishwajeet Chaoudhury", "VISHWAJEET RAMESHWAR CHAUDHARY", 1), ("Viksa Goswami", "VIKAS GOSWAMI", 1),
+        ("Dnyaneshwar Kalyane", "DNYANESHWAR SHRIRANGRAO KALYANE", 2), ("Vishwajeet Chaoudhury", "VISHWAJEET RAMESHWAR CHAUDHARY", 1), ("Viksa Goswami", "VIKAS GOSWAMI", 1), ("Lokesh", "YELLA LOKESH KUMAR", 1),
     ])
     def test_name_score(self, org, review, score):
         assert server.org_name_score(org, review) == score

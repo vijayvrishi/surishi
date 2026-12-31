@@ -2608,6 +2608,8 @@ def org_name_score(org: str, review: Optional[str]) -> int:
         else:
             if any(len(x) > 2 for x in a):
                 return 1 if fuzzy else 2
+    if len(a) == 1 and len(a[0]) > 3 and a[0] in b[1:]:  # "Lokesh" ~ "Yella Lokesh Kumar"
+        return 1
     # Spelt a little differently in the two sheets: "Ajay Srivastva" ~ "Ajay Srivastava"
     ratio = difflib.SequenceMatcher(None, letters_key(org), letters_key(review)).ratio()
     if ratio >= 0.9 or (a[0] == b[0] and len(a) > 1 and len(b) > 1 and ratio >= 0.8):
