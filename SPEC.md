@@ -360,9 +360,11 @@ With an organogram, the Employee tab rolls figures up along it:
 sales and cost appear: in Employee Review (the "sales below CTC + expenses"
 check and the sales-vs-cost score use the team's sales against the team's
 CTC + expenses, shown as "team of N"), My Scorecard, the AI review notes,
-the dashboard's low performers and the report's Employee P&L. Company,
-HQ-wise and designation-wise totals still add each person once, on their
-own figures, so juniors' sales are not counted twice.
+the dashboard's low performers, the report's low performers (with sales %
+of cost) and Employee P&L, and the report's designation-wise table (a
+manager's team figures, leaving out anyone already inside another listed
+manager's team). The company total and the HQ-wise table add each person
+once, at their own HQ, on their own figures, so juniors are not counted twice.
 
 HQ rows on the P&L sheet with no KAM, BM/ABM, AGM or GM name take them from
 the organogram, so the BM/ABM Team and AGM Zone tabs group correctly.

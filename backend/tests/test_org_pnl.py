@@ -415,3 +415,19 @@ class TestTeamFiguresAcrossApp:
         assert v["own_sales"] is None and emp["Gaurav"]["team_size"] is None
         own_total = sum(r.get("sales") or 0 for r in REVIEWS)
         assert data["summary"]["total_sales"] == own_total  # juniors' sales not counted twice
+
+    def test_report_designation_wise_uses_team_figures_once(self, api):
+        head = api.add_user("chairman")
+        post_file(api, "/api/org/upload", head, org_workbook())
+        seed_reviews(api)
+        data = api.get("/api/reports?month=2026-12", headers=head).json()
+        des = {r["name"]: r for r in data["by_designation"]}
+        assert des["AGM"]["sales"] == 1100000 and des["AGM"]["cost"] == 469000
+        # Ajay (BM) has Vipin, Akash, Shubham and Indresh under him
+        assert des["BM"]["sales"] == 1000000
+        # KAMs are inside the AGM's team but are a group of their own: own figures
+        assert des["KAM"]["sales"] == 1100000
+        hq_total = sum(r["sales"] or 0 for r in data["by_hq"])
+        assert hq_total == data["summary"]["total_sales"]  # HQ-wise: each person once, own figures
+        low = {e["name"]: e for e in data["low_performers"]}
+        assert all("sales_to_cost_pct" in e for e in low.values())
