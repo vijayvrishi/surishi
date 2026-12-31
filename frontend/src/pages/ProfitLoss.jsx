@@ -10,8 +10,17 @@ const LEVELS = ["hq", "team", "state", "zone", "employee"];
 // People and places named on each HQ row, in the order the tables show them
 const NAME_FIELDS = ["kam", "team", "agm", "gm", "state", "zone"];
 const contextLabels = { kam: "KAM", team: "BM / ABM", agm: "AGM", gm: "General Manager", state: "State", zone: "AGM Zone",
-  designation: "Designation", hq: "HQ" };
+  designation: "Designation", hq: "HQ", level: "Level", reports_to: "Reports to" };
+
+function teamLabel(r) {
+  if (!r.in_org) return "—";
+  if (!r.team_size) return "Self";
+  return `${r.team_size} ${r.team_size === 1 ? "person" : "people"} · ${r.hq_count} HQ${r.hq_count === 1 ? "" : "s"}`;
+}
 const EMPLOYEE_FIELDS = ["designation", "hq"];
+// With an organogram: each person's level, HQ (KAMs) and who they report to
+const ORG_EMPLOYEE_FIELDS = ["level", "hq", "reports_to"];
+const ORG_LEVEL_ORDER = ["KAM", "ABM / BM", "BM / Sr BM", "AGM", "General Manager"];
 const MONTH_LABELS = { "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun", "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec" };
 
 function monthLabel(m) {
@@ -48,6 +57,9 @@ export default function ProfitLoss() {
   const [data, setData] = useState(null);
   const [showUpload, setShowUpload] = useState(false);
   const [showOverheads, setShowOverheads] = useState(false);
+  const [showOrgUpload, setShowOrgUpload] = useState(false);
+  const [showOrg, setShowOrg] = useState(false);
+  const [person, setPerson] = useState(null);
 
   // month null = the latest uploaded month
   function load(m = month) {
@@ -84,6 +96,7 @@ export default function ProfitLoss() {
           {isUserManager && (
             <>
               <button className="btn btn-outline btn-sm" onClick={downloadTemplate}>Download Template</button>
+              <button className="btn btn-outline btn-sm" onClick={() => setShowOrgUpload(true)}>Upload Organogram</button>
               <button className="btn btn-gold btn-sm" onClick={() => setShowUpload(true)}>Upload P&amp;L Sheet</button>
             </>
           )}
@@ -122,7 +135,10 @@ export default function ProfitLoss() {
             ))}
           </div>
 
-          <LevelView level={level} label={data.level_labels[level]} rows={data.levels[level]} full={data.full} />
+          {level === "employee" && data.org && <OrgNote org={data.org} onView={() => setShowOrg(true)} />}
+
+          <LevelView level={level} label={data.level_labels[level]} rows={data.levels[level]} full={data.full}
+            onSelect={setPerson} />
 
           {data.sales_from_territory.length > 0 && (
             <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginTop: 12 }}>
@@ -142,6 +158,20 @@ export default function ProfitLoss() {
           onDone={() => load(month)}
         />
       )}
+
+      {showOrgUpload && (
+        <UploadModal
+          endpoint="/org/upload"
+          title="Upload Organogram"
+          hint="Excel (.xlsx) with one row per HQ: Name of HQ, Name of KAM, ABM/BM, BM/Sr BM, AGM and GM (a second “AGM” column is read as GM). A manager can sit in one merged cell across their team's rows; an empty merged cell means nobody at that level, and “Vacant” marks an open post. In Employee-wise P&L each manager then carries their own CTC and expenses plus those of everyone under them, against the sales and collection of every HQ under them. Re-uploading replaces the organogram."
+          onClose={() => setShowOrgUpload(false)}
+          onDone={() => load(month)}
+        />
+      )}
+
+      {showOrg && <OrgChartModal onClose={() => setShowOrg(false)} />}
+
+      {person && <PersonModal person={person} onClose={() => setPerson(null)} />}
 
       {showOverheads && data?.company && (
         <OverheadsModal
@@ -358,22 +388,36 @@ function AdminStaff({ staff, fromStaff }) {
 }
 
 // full = false: profit/loss amount only (no company total, margin, salaries or sales)
-function LevelView({ level, label, rows, full }) {
+function LevelView({ level, label, rows: allRows, full, onSelect }) {
   const isEmployee = level === "employee";
-  if (!rows || rows.length === 0)
+  const [orgLevel, setOrgLevel] = useState("all");
+  const orgLevels = isEmployee ? ORG_LEVEL_ORDER.filter((l) => (allRows || []).some((r) => r.level === l)) : [];
+  const rows = isEmployee && orgLevel !== "all" ? (allRows || []).filter((r) => r.level === orgLevel) : allRows;
+  const hierarchy = orgLevels.length > 0;
+  if (!allRows || allRows.length === 0)
     return <EmptyState text={isEmployee
       ? "No employee figures for this month. Upload the Employee Review sheet with each employee's Sales, Collection, CTC and Expenses to see their P&L."
       : "No data for this month."} />;
   const chartRows = rows.slice(0, 25).map((r) => ({ name: r.name, profit: Math.round(r.profit) }));
   const losses = rows.filter((r) => r.profit < 0).length;
   // Show where each group sits in the hierarchy (e.g. an HQ's team, state and zone)
-  const context = (isEmployee ? EMPLOYEE_FIELDS : NAME_FIELDS).filter((f) => f !== level && rows.some((r) => r[f]));
+  const context = (isEmployee ? (hierarchy ? ORG_EMPLOYEE_FIELDS : EMPLOYEE_FIELDS) : NAME_FIELDS)
+    .filter((f) => f !== level && rows.some((r) => r[f]));
   const fromSales = isEmployee ? rows.filter((r) => r.income_from_sales).length : 0;
 
   return (
     <div className="card card-pad">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 10 }}>
         <h3 style={{ margin: 0 }}>Profit / Loss by {label}</h3>
+        {hierarchy && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {["all", ...orgLevels].map((l) => (
+              <button key={l} className={`chip ${orgLevel === l ? "active" : ""}`} onClick={() => setOrgLevel(l)}>
+                {l === "all" ? "Everyone" : l}
+              </button>
+            ))}
+          </div>
+        )}
         <span style={{ fontSize: 12.5, color: losses ? "var(--danger)" : "var(--ink-500)" }}>
           {losses ? `${losses} of ${rows.length} in loss` : `All ${rows.length} in profit`}
         </span>
@@ -404,6 +448,7 @@ function LevelView({ level, label, rows, full }) {
               <th>{label}</th>
               {context.map((f) => <th key={f}>{contextLabels[f]}</th>)}
               {level !== "hq" && !isEmployee && <th>HQs</th>}
+              {hierarchy && <th>Team</th>}
               {full && <th>Collection</th>}
               {full && <th>Expenditure</th>}
               <th>Profit / Loss</th>
@@ -420,10 +465,19 @@ function LevelView({ level, label, rows, full }) {
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={`${r.name}|${r.hq || ""}`}>
-                <td style={{ fontWeight: 600 }}>{r.name}</td>
+              <tr key={`${r.name}|${r.hq || ""}|${r.level || ""}`}
+                onClick={full && r.team ? () => onSelect(r) : undefined}
+                style={full && r.team ? { cursor: "pointer" } : undefined}>
+                <td style={{ fontWeight: 600 }}>
+                  {full && r.team ? <span style={{ color: "var(--brand-700)", textDecoration: "underline dotted" }}>{r.name}</span> : r.name}
+                  {full && r.in_org && r.matched === false && (
+                    <span title="Not found in this month's Employee Review sheet, so their own CTC and expenses count as 0"
+                      style={{ marginLeft: 6, fontSize: 11, color: "var(--warn)" }}>not in review sheet</span>
+                  )}
+                </td>
                 {context.map((f) => <td key={f}>{r[f] || "—"}</td>)}
                 {level !== "hq" && !isEmployee && <td>{r.hq_count}</td>}
+                {hierarchy && <td>{teamLabel(r)}</td>}
                 {full && <td>{rupees(r.collection)}{r.income_from_sales ? " *" : ""}</td>}
                 {full && <td>{rupees(r.expenditure)}</td>}
                 <td style={{ fontWeight: 700, color: profitColor(r.profit) }}>{rupees(r.profit)}</td>
@@ -444,9 +498,153 @@ function LevelView({ level, label, rows, full }) {
       {isEmployee && (
         <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginTop: 10 }}>
           From this month's Employee Review sheet: collection − (CTC + expenses + COGS on sales).
+          {hierarchy && " A manager's CTC and expenses are their own plus everyone under them; their sales and collection are those of every HQ under them."}
+          {hierarchy && full && " Click a manager to see their team."}
           {full && fromSales > 0 && " * No collection figure given, so sales is used as income."}
         </div>
       )}
     </div>
+  );
+}
+
+// Organogram status above Employee-wise P&L (chairman only)
+function OrgNote({ org, onView }) {
+  const [open, setOpen] = useState(false);
+  const missing = org.unmatched || [];
+  return (
+    <div className="card card-pad" style={{ marginBottom: 12, fontSize: 13 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span>
+          <b>Organogram</b> · {org.hq_count} HQs{org.filename ? ` · ${org.filename}` : ""}
+          {org.uploaded_at ? ` · uploaded ${new Date(org.uploaded_at).toLocaleDateString("en-IN")}` : ""}
+        </span>
+        <button className="btn btn-outline btn-sm" onClick={onView}>View Organogram</button>
+      </div>
+      {org.review_rows === 0 && (
+        <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
+          No Employee Review sheet for this month yet, so there are no figures to roll up.
+        </div>
+      )}
+      {missing.length > 0 && (
+        <div style={{ marginTop: 6, color: "var(--warn)" }}>
+          {missing.length} {missing.length === 1 ? "person" : "people"} on the organogram not found in this month's
+          Employee Review sheet; their own CTC and expenses count as 0.{" "}
+          <button className="btn btn-outline btn-sm" style={{ padding: "1px 8px" }} onClick={() => setOpen(!open)}>
+            {open ? "Hide" : "Show"}
+          </button>
+          {open && (
+            <div style={{ marginTop: 6, color: "var(--ink-700)" }}>
+              {missing.map((m) => `${m.name} (${m.level}${m.hq ? `, ${m.hq}` : ""})`).join(" · ")}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OrgChartModal({ onClose }) {
+  const toast = useToast();
+  const [org, setOrg] = useState(null);
+  useEffect(() => {
+    api.get("/org").then((res) => setOrg(res.data)).catch((e) => toast.error(apiErrorMessage(e)));
+  }, [toast]);
+  return (
+    <Modal title="Organogram" onClose={onClose} width={1000}>
+      {org === null ? <Loader /> : org.rows.length === 0 ? <EmptyState text="No organogram uploaded yet." /> : (
+        <div className="scroll-x">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>HQ</th>
+                {org.levels.map((l) => <th key={l}>{org.level_labels[l]}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {org.rows.map((r, i) => (
+                <tr key={i}>
+                  <td style={{ fontWeight: 600 }}>{r.hq}</td>
+                  {org.levels.map((l) => (
+                    <td key={l} style={/^vacant$/i.test(r[l] || "") ? { color: "var(--warn)" } : undefined}>{r[l] || "—"}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// A manager's P&L broken down: own cost, the team's cost, and the HQs' sales
+function PersonModal({ person: p, onClose }) {
+  const teamCtc = p.ctc - p.own_ctc;
+  const teamExp = p.expenses - p.own_expenses;
+  return (
+    <Modal title={`${p.name} · ${p.level}`} onClose={onClose} width={1000}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 14 }}>
+        <StatCard label="Profit / Loss" value={rupeesShort(p.profit)} />
+        <StatCard label="Collection" value={rupeesShort(p.collection)} />
+        <StatCard label="Sales" value={rupeesShort(p.sales)} />
+        <StatCard label="Expenditure" value={rupeesShort(p.expenditure)} />
+      </div>
+      <table className="data-table" style={{ marginBottom: 16 }}>
+        <thead>
+          <tr><th></th><th>CTC</th><th>Expenses</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Own</td><td>{rupees(p.own_ctc)}</td><td>{rupees(p.own_expenses)}</td></tr>
+          <tr><td>Team ({p.team_size})</td><td>{rupees(teamCtc)}</td><td>{rupees(teamExp)}</td></tr>
+          <tr style={{ fontWeight: 700 }}><td>Total</td><td>{rupees(p.ctc)}</td><td>{rupees(p.expenses)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 14 }}>
+        COGS {rupees(p.cogs)} (on sales) is added to CTC and expenses to give expenditure.
+        {p.reports_to ? ` Reports to ${p.reports_to}.` : ""}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(380px, 1fr))", gap: 16 }}>
+        <div>
+          <h3 style={{ marginTop: 0 }}>Team</h3>
+          <div className="scroll-x">
+            <table className="data-table">
+              <thead><tr><th>Name</th><th>Level</th><th>HQ</th><th>CTC</th><th>Expenses</th></tr></thead>
+              <tbody>
+                {p.team.map((t, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }}>
+                      {t.name}
+                      {!t.matched && <span style={{ marginLeft: 6, fontSize: 11, color: "var(--warn)" }}>not in review sheet</span>}
+                    </td>
+                    <td>{t.level}</td>
+                    <td>{t.hq || "—"}</td>
+                    <td>{rupees(t.ctc)}</td>
+                    <td>{rupees(t.expenses)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3 style={{ marginTop: 0 }}>HQs ({p.hqs.length})</h3>
+          <div className="scroll-x">
+            <table className="data-table">
+              <thead><tr><th>HQ</th><th>KAM</th><th>Sales</th><th>Collection</th></tr></thead>
+              <tbody>
+                {p.hqs.map((h, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }}>{h.hq}</td>
+                    <td style={/^vacant$/i.test(h.kam || "") ? { color: "var(--warn)" } : undefined}>{h.kam || "—"}</td>
+                    <td>{rupees(h.sales)}</td>
+                    <td>{rupees(h.collection)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }

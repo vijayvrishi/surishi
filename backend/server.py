@@ -5,6 +5,7 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
+import difflib
 import re
 import uuid
 import jwt
@@ -2197,7 +2198,8 @@ PNL_LEVELS = ["hq", "team", "state", "zone"]
 PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone",
                     "employee": "Employee"}
 # What the CEO / GM / marketing head see of an employee's P&L
-PNL_EMPLOYEE_LIMITED_FIELDS = ("name", "designation", "hq", "profit")
+PNL_EMPLOYEE_LIMITED_FIELDS = ("name", "designation", "hq", "profit", "level", "reports_to", "team_size",
+                               "hq_count", "in_org")
 PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
 # Company-level overheads, added to the company total's expenditure only
 PNL_OVERHEADS = ("admin_ctc", "admin_expenses", "marketing_expenses")
@@ -2477,6 +2479,257 @@ def pnl_employees(reviews: List[dict]) -> List[dict]:
     return out
 
 
+# ------------------- Organogram (reporting hierarchy) -------------------
+# The chairman uploads the organogram: one row per HQ with its KAM, ABM / BM,
+# BM / Sr BM, AGM and General Manager. Managers usually sit in merged cells
+# spanning their team's rows; an empty merged block means nobody at that
+# level (the team reports to the next level up) and "Vacant" is an open
+# position. In Employee-wise P&L a manager's figures are their own CTC and
+# expenses plus those of everyone under them, against the sales and collection
+# of every HQ under them. Per-person figures come from the month's Employee
+# Review sheet; an HQ whose KAM has no sales there (or is vacant) takes its
+# sales from the P&L sheet or Territory Performance.
+ORG_LEVELS = ("kam", "abm", "bm", "agm", "gm")
+ORG_MANAGER_LEVELS = ORG_LEVELS[1:]
+ORG_LEVEL_LABELS = {"kam": "KAM", "abm": "ABM / BM", "bm": "BM / Sr BM", "agm": "AGM", "gm": "General Manager"}
+
+
+def org_field(header) -> Optional[str]:
+    """Map an organogram column header to its field: "Name of HQ" -> hq,
+    "Name of KAM" -> kam, "ABM/BM" -> abm, "BM/Sr BM" -> bm, "AGM" -> agm,
+    "GM" / "General Manager" -> gm."""
+    if header is None:
+        return None
+    s = re.sub(r"\s+", " ", re.sub(r"[^a-z]+", " ", str(header).lower())).strip()
+    words = s.split()
+    if not words:
+        return None
+    if "hq" in words or "headquarter" in s or "territory" in words:
+        return "hq"
+    if "kam" in words or "key account" in s:
+        return "kam"
+    if "abm" in words or "area business manager" in s:
+        return "abm"
+    if "agm" in words or "assistant general manager" in s:
+        return "agm"
+    if "gm" in words or "general manager" in s:
+        return "gm"
+    if "bm" in words or "business manager" in s:
+        return "bm"
+    return None
+
+
+def org_name(v) -> Optional[str]:
+    if v is None or isinstance(v, (int, float)):
+        return None
+    s = re.sub(r"\s+", " ", str(v)).strip()
+    return s or None
+
+
+def parse_org_sheet(ws) -> List[dict]:
+    """Organogram rows -> [{hq, kam, abm, bm, agm, gm}]. Every cell of a merged
+    range takes the range's value. A sheet with no merged cells repeats a
+    manager down the rows below until the next name instead."""
+    rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    header_idx, cmap = None, {}
+    for i, row in enumerate(rows[:15]):
+        m = {}
+        for idx, h in enumerate(row):
+            f = org_field(h)
+            if not f:
+                continue
+            if f not in m:
+                m[f] = idx
+            elif f == "agm" and "gm" not in m:  # a second "AGM" column is the level above
+                m["gm"] = idx
+        if "hq" in m and "kam" in m and any(lvl in m for lvl in ORG_MANAGER_LEVELS):
+            header_idx, cmap = i, m
+            break
+    if header_idx is None:
+        return []
+    merged = [r for r in ws.merged_cells.ranges if r.max_row - 1 > header_idx]
+    for r in merged:
+        v = ws.cell(r.min_row, r.min_col).value
+        for ri in range(r.min_row - 1, min(r.max_row, len(rows))):
+            for ci in range(r.min_col - 1, min(r.max_col, len(rows[ri]))):
+                rows[ri][ci] = v
+    out, last = [], {}
+    for row in rows[header_idx + 1:]:
+        g = {f: org_name(row[idx]) if idx < len(row) else None for f, idx in cmap.items()}
+        if not g.get("hq") and not g.get("kam"):
+            continue
+        if not g.get("hq") or letters_key(g["hq"]) in ("total", "grandtotal"):
+            continue
+        rec = {"hq": g["hq"], "kam": g.get("kam")}
+        for lvl in ORG_MANAGER_LEVELS:
+            v = g.get(lvl)
+            if not merged and v is None:
+                v = last.get(lvl)
+            rec[lvl] = v
+        last = rec
+        out.append(rec)
+    return out
+
+
+def hq_key(v: Optional[str]) -> str:
+    """Letters and digits: "Kanpur-2" and "Kanpur 2" match, "Kanpur 1" does not."""
+    return re.sub(r"[^a-z0-9]+", "", (v or "").lower())
+
+
+def org_name_score(org: str, review: Optional[str]) -> int:
+    """3 = same name; 2 = same first name and the rest are initials or the
+    start of the review sheet's name ("Sunil Y" ~ "Sunil Yadav", "Amit" ~
+    "Amit Kumar"); 0 = no match."""
+    a, b = name_key(org).split(), name_key(review).split()
+    if not a or not b:
+        return 0
+    if letters_key(org) == letters_key(review):
+        return 3
+    if a[0] == b[0] and all(any(t.startswith(x) for t in b[1:]) for x in a[1:]):
+        return 2
+    # Spelt a little differently in the two sheets: "Ajay Srivastva" ~ "Ajay Srivastava"
+    ratio = difflib.SequenceMatcher(None, letters_key(org), letters_key(review)).ratio()
+    if ratio >= 0.9 or (a[0] == b[0] and len(a) > 1 and len(b) > 1 and ratio >= 0.8):
+        return 1
+    return 0
+
+
+def org_person_id(level: str, name: str, hq: Optional[str] = None) -> str:
+    # Two KAMs can share a first name (e.g. "Deepak" at two HQs), so a KAM is
+    # told apart by their HQ; a manager by name alone
+    return f"{level}|{name_key(name)}" + (f"|{hq_key(hq)}" if level == "kam" else "")
+
+
+def org_match_reviews(org_rows: List[dict], reviews: List[dict]) -> dict:
+    """{person id: index of their Employee Review row}. A KAM is matched by HQ
+    first (by name among several rows at that HQ), then by name; a manager by
+    name. Each review row is used once."""
+    used, match = set(), {}
+    by_hq = {}
+    for i, r in enumerate(reviews):
+        by_hq.setdefault(hq_key(r.get("hq")), []).append(i)
+
+    people = []  # (pid, level, name, hq) in sheet order, each once
+    seen = set()
+    for row in org_rows:
+        for lvl in ORG_LEVELS:
+            name = row.get(lvl)
+            if is_vacant(name):
+                continue
+            pid = org_person_id(lvl, name, row.get("hq"))
+            if pid not in seen:
+                seen.add(pid)
+                people.append((pid, lvl, name, row.get("hq")))
+
+    # KAMs by HQ
+    for pid, lvl, name, hq in people:
+        if lvl != "kam":
+            continue
+        cands = [i for i in by_hq.get(hq_key(hq), []) if i not in used]
+        scored = sorted(((org_name_score(name, reviews[i].get("name")), i) for i in cands), key=lambda t: -t[0])
+        if scored and (scored[0][0] > 0 or len(scored) == 1):
+            match[pid] = scored[0][1]
+            used.add(scored[0][1])
+    # Everyone else by name: exact names first, so "Amit" (a KAM) cannot take
+    # "Amit Verma"'s row before he is matched
+    for want in (3, 2, 1):
+        for pid, lvl, name, hq in people:
+            if pid in match:
+                continue
+            for i, r in enumerate(reviews):
+                if i not in used and org_name_score(name, r.get("name")) == want:
+                    match[pid] = i
+                    used.add(i)
+                    break
+    return match
+
+
+def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dict] = None):
+    """Employee-wise P&L along the organogram -> (rows, used review indexes,
+    unmatched people). A person's CTC and expenses are their own plus everyone
+    under them; their sales and collection are those of every HQ under them.
+    A KAM's HQ takes its sales / collection from the KAM's Employee Review row,
+    else from `hq_fallback` ({hq key: {"sales", "collection"}}); with no
+    collection the sales figure stands in as income."""
+    hq_fallback = hq_fallback or {}
+    match = org_match_reviews(org_rows, reviews)
+    people, hqs, fallback_used = {}, [], set()
+    for row in org_rows:
+        kam = row.get("kam")
+        kam_pid = None if is_vacant(kam) else org_person_id("kam", kam, row.get("hq"))
+        rev = reviews[match[kam_pid]] if kam_pid in match else {}
+        sales, collection = rev.get("sales"), rev.get("collection")
+        hk = hq_key(row.get("hq"))
+        if sales is None and collection is None and hk in hq_fallback and hk not in fallback_used:
+            fallback_used.add(hk)  # an HQ named twice takes the figure once
+            sales, collection = hq_fallback[hk].get("sales"), hq_fallback[hk].get("collection")
+        from_sales = collection is None
+        hq = {"hq": row.get("hq"), "kam": kam, "sales": sales or 0.0,
+              "collection": (sales or 0.0) if from_sales else collection,
+              "income_from_sales": from_sales and sales is not None}
+        hqs.append(hq)
+        chain = []
+        for lvl in ORG_LEVELS:
+            name = row.get(lvl)
+            if not is_vacant(name):
+                chain.append((org_person_id(lvl, name, row.get("hq")), lvl, name))
+        for n, (pid, lvl, name) in enumerate(chain):
+            p = people.setdefault(pid, {"name": name, "level": lvl, "hq": row.get("hq") if lvl == "kam" else None,
+                                        "hqs": [], "juniors": [], "reports_to": None})
+            p["hqs"].append(hq)
+            for j in chain[:n]:
+                if j[0] not in p["juniors"]:
+                    p["juniors"].append(j[0])
+            if p["reports_to"] is None and n + 1 < len(chain):
+                p["reports_to"] = chain[n + 1][2]
+
+    def own(pid):
+        r = reviews[match[pid]] if pid in match else {}
+        return (r.get("ctc") or 0.0), (r.get("expenses") or 0.0)
+
+    out, unmatched = [], []
+    for pid, p in people.items():
+        rev = reviews[match[pid]] if pid in match else None
+        if rev is None:
+            unmatched.append({"name": p["name"], "level": ORG_LEVEL_LABELS[p["level"]], "hq": p["hq"]})
+        own_ctc, own_exp = own(pid)
+        team = []
+        for j in p["juniors"]:
+            jp = people[j]
+            c, e = own(j)
+            team.append({"name": jp["name"], "level": ORG_LEVEL_LABELS[jp["level"]], "hq": jp["hq"],
+                         "ctc": round(c, 2), "expenses": round(e, 2), "matched": j in match})
+        ctc = own_ctc + sum(t["ctc"] for t in team)
+        exp = own_exp + sum(t["expenses"] for t in team)
+        sales = sum(h["sales"] for h in p["hqs"])
+        collection = sum(h["collection"] for h in p["hqs"])
+        row = {"name": p["name"], "designation": (rev or {}).get("designation") or ORG_LEVEL_LABELS[p["level"]],
+               "level": ORG_LEVEL_LABELS[p["level"]], "hq": p["hq"] or (rev or {}).get("hq"),
+               "reports_to": p["reports_to"], "team_size": len(team), "hq_count": len(p["hqs"]),
+               **pnl_figures(ctc, exp, sales, collection),
+               "own_ctc": round(own_ctc, 2), "own_expenses": round(own_exp, 2),
+               "income_from_sales": any(h["income_from_sales"] for h in p["hqs"]),
+               "matched": rev is not None, "in_org": True}
+        if p["level"] != "kam":
+            row["hq"] = None
+            row["team"] = team
+            row["hqs"] = [{"hq": h["hq"], "kam": h["kam"], "sales": round(h["sales"], 2),
+                           "collection": round(h["collection"], 2)} for h in p["hqs"]]
+        out.append(row)
+    return out, set(match.values()), unmatched
+
+
+def org_hierarchy_by_hq(org_rows: List[dict]) -> dict:
+    """{hq key: {kam, team, agm, gm}} to fill names the P&L sheet left blank;
+    the BM / ABM team is the ABM, else the BM."""
+    out = {}
+    for row in org_rows:
+        names = {lvl: (None if is_vacant(row.get(lvl)) else row.get(lvl)) for lvl in ORG_LEVELS}
+        out.setdefault(hq_key(row.get("hq")), {"kam": names["kam"], "team": names["abm"] or names["bm"],
+                                               "agm": names["agm"], "gm": names["gm"]})
+    return out
+
+
 async def require_pnl_viewer(user: dict = Depends(get_current_user)) -> dict:
     if not await has_feature(user, "pnl"):  # Feature Access, within CEO / GM / Marketing Head
         raise HTTPException(status_code=403, detail="Your role does not have access to Profit & Loss")
@@ -2623,7 +2876,10 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
             "overhead_labels": PNL_OVERHEAD_LABELS, "full": full}
     entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
     overheads = await db.pnl_overheads.find_one({"month": month}, {"_id": 0}) if month else None
-    employees = pnl_employees(await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)) if month else []
+    org_rows = await db.org_chart.find({}, {"_id": 0}).sort("seq", 1).to_list(5000)
+    employees, org_info = await pnl_employee_rows(month, entries, org_rows) if month else ([], None)
+    if full:
+        base["org"] = org_info
     if not full:
         employees = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in employees]
     if not entries and not (full and overheads):
@@ -2642,6 +2898,12 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
                 e["sales"] = terr_sales[e["hq"].strip().lower()]
                 sales_from_territory.append(e["hq"])
 
+    # Names the P&L sheet left blank come from the organogram
+    org_by_hq = org_hierarchy_by_hq(org_rows)
+    for e in entries:
+        for f, v in org_by_hq.get(hq_key(e.get("hq")), {}).items():
+            if v and not e.get(f):
+                e[f] = v
     for e in entries:
         # A sheet with an AGM column but no zone column: group zones by AGM
         if not e.get("zone") and e.get("agm"):
@@ -2654,6 +2916,80 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
     company = pnl_company(entries, overheads)
     return {**base, "company": company,
             "levels": {**levels, "employee": employees}, "sales_from_territory": sorted(sales_from_territory)}
+
+
+async def pnl_employee_rows(month: str, entries: List[dict], org_rows: List[dict]):
+    """Employee-wise P&L for a month -> (rows, organogram info). With an
+    organogram, the people on it are rolled up along it (see org_pnl); anyone
+    else on the Employee Review sheet is shown on their own figures."""
+    reviews = await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)
+    if not org_rows:
+        return pnl_employees(reviews), None
+    meta = await db.app_meta.find_one({"key": "org_chart"}, {"_id": 0}) or {}
+    info = {"uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
+            "hq_count": len(org_rows), "unmatched": [], "review_rows": len(reviews)}
+    if not reviews:
+        return [], info
+    fallback = {}
+    for e in entries:
+        k = hq_key(e.get("hq"))
+        if e.get("sales") is not None or e.get("collection") is not None:
+            fallback[k] = {"sales": e.get("sales"), "collection": e.get("collection")}
+    terr = await db.territory_performance.find({"month": month}, {"_id": 0, "hq": 1, "sales_total": 1}).to_list(5000)
+    for t in terr:
+        k = hq_key(t.get("hq"))
+        if k and k not in fallback and t.get("sales_total") is not None:
+            fallback[k] = {"sales": t["sales_total"], "collection": None}
+    rows, used, unmatched = org_pnl(org_rows, reviews, fallback)
+    rows += [{**r, "in_org": False} for r in pnl_employees([r for i, r in enumerate(reviews) if i not in used])]
+    rows.sort(key=lambda r: -r["profit"])
+    info["unmatched"] = unmatched
+    return rows, info
+
+
+@api_router.post("/org/upload")
+async def upload_org_chart(file: UploadFile = File(...), user: dict = Depends(require_user_manager)):
+    """Upload the organogram (HQ, KAM, ABM / BM, BM / Sr BM, AGM, GM). It is
+    not month-wise: each upload replaces the one before."""
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
+    try:
+        wb = load_workbook(filename=BytesIO(await file.read()), data_only=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
+    rows = []
+    for ws in wb.worksheets:
+        rows = parse_org_sheet(ws)
+        if rows:
+            break
+    if not rows:
+        raise HTTPException(status_code=400, detail="No organogram rows found. The sheet needs HQ and KAM columns "
+                                                    "plus ABM / BM, BM / Sr BM, AGM or GM columns.")
+    now = datetime.now(timezone.utc).isoformat()
+    await db.org_chart.delete_many({})
+    await db.org_chart.insert_many([{**r, "seq": i} for i, r in enumerate(rows)])
+    await db.app_meta.update_one({"key": "org_chart"}, {"$set": {"key": "org_chart", "uploaded_at": now,
+                                                                "filename": file.filename,
+                                                                "uploaded_by": user.get("name")}}, upsert=True)
+    counts = {}
+    for lvl in ORG_LEVELS:
+        counts[lvl] = len({name_key(r[lvl]) + ("|" + hq_key(r["hq"]) if lvl == "kam" else "")
+                           for r in rows if not is_vacant(r.get(lvl))})
+    vacant = {lvl: sum(1 for r in rows if r.get(lvl) and is_vacant(r[lvl])) for lvl in ORG_LEVELS}
+    message = f"{len(rows)} HQs saved: " + ", ".join(f"{counts[lvl]} {ORG_LEVEL_LABELS[lvl]}" for lvl in ORG_LEVELS)
+    vacant_kam = vacant["kam"]
+    if vacant_kam:
+        message += f" ({vacant_kam} KAM post{'s' if vacant_kam != 1 else ''} vacant)"
+    return {"type": "org_chart", "message": message, "hq_count": len(rows), "people": counts, "vacant_rows": vacant,
+            "level_labels": ORG_LEVEL_LABELS, "filename": file.filename}
+
+
+@api_router.get("/org")
+async def get_org_chart(user: dict = Depends(require_user_manager)):
+    rows = await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000)
+    meta = await db.app_meta.find_one({"key": "org_chart"}, {"_id": 0}) or {}
+    return {"rows": rows, "uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
+            "levels": list(ORG_LEVELS), "level_labels": ORG_LEVEL_LABELS}
 
 
 @api_router.get("/pnl/template")

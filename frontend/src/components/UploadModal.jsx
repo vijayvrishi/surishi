@@ -55,7 +55,7 @@ export function UploadModal({ endpoint, title, hint, onClose, onDone, accept = "
       {result && (
         <div style={{ marginTop: 16, fontSize: 13.5 }}>
           <div style={{ color: "var(--success)", fontWeight: 700 }}>
-            {result.inserted_count != null ? `${result.inserted_count} rows inserted` : `${result.type} data: ${result.inserted_count} rows across ${result.months?.join(", ")}`}
+            {result.message ? result.message : result.inserted_count != null ? `${result.inserted_count} rows inserted` : `${result.type} data: ${result.inserted_count} rows across ${result.months?.join(", ")}`}
           </div>
           {result.replaced_count != null && (
             <div style={{ marginTop: 4, color: "var(--ink-700)" }}>
