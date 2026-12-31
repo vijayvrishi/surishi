@@ -397,3 +397,21 @@ class TestOrganogramWithNewPeople:
         out = by_name(out)
         assert out["Gaurav"]["collection"] == 50000 and out["Shivani"]["collection"] == 150000
         assert out["Vicky Kapoor"]["collection"] == 200000 and out["Vicky Kapoor"]["sales"] == 400000
+
+
+class TestTeamFiguresAcrossApp:
+    """A manager's sales and cost in Employee Review and Reports are their team's."""
+
+    def test_review_uses_team_figures_and_totals_count_once(self, api):
+        head = api.add_user("chairman")
+        post_file(api, "/api/org/upload", head, org_workbook())
+        seed_reviews(api)
+        data = api.get("/api/reviews?month=2026-12", headers=head).json()
+        emp = {e["name"]: e for e in data["employees"]}
+        v = emp["Vicky Kapoor"]
+        assert v["team_size"] == 6 and v["sales"] == 500000 + 300000 + 200000 + 100000
+        assert v["cost"] == (150000 + 80000 + 50000 + 30000 + 30000 + 25000 + 20000) + (30000 + 20000 + 10000 + 10000 + 5000 + 5000 + 4000)
+        assert "Sales below CTC + expenses" not in v["reasons"]
+        assert v["own_sales"] is None and emp["Gaurav"]["team_size"] is None
+        own_total = sum(r.get("sales") or 0 for r in REVIEWS)
+        assert data["summary"]["total_sales"] == own_total  # juniors' sales not counted twice
