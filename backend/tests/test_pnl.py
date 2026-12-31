@@ -596,7 +596,9 @@ class TestEmployeePnl:
         before = api.get("/api/pnl?month=2026-09", headers=head).json()["company"]["profit"]
         self.upload_reviews(api, head)
         after = api.get("/api/pnl?month=2026-09", headers=head).json()
-        assert after["company"]["profit"] == before and len(after["levels"]["employee"]) == 2
+        assert after["company"]["profit"] == before
+        # the sheet's BM/ABM names now appear too, carrying their HQs' sales
+        assert {"Kiran", "Ravi"} <= {e["name"] for e in after["levels"]["employee"]}
 
     @pytest.mark.parametrize("role", sorted(server.PNL_LIMITED_ROLES))
     def test_limited_roles_see_employee_profit_only(self, api, role):

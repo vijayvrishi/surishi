@@ -352,6 +352,19 @@ With an organogram, the Employee tab rolls figures up along it:
 HQ rows on the P&L sheet with no KAM, BM/ABM, AGM or GM name take them from
 the organogram, so the BM/ABM Team and AGM Zone tabs group correctly.
 
+**Without an organogram** (the usual case) the reporting line comes from the
+P&L sheet itself: each HQ row's BM/ABM, AGM and General Manager columns, and
+its KAM column, which may list everyone at the HQ ("A, B, C"). Anyone named
+as a BM/ABM, AGM or GM anywhere counts as a manager, not a KAM; office staff
+(HR, admin, dispatch, marketing, sales support, product executives, by their
+Employee Review designation) are left out of the line and listed on their
+own figures; "N/A" means nobody at that level, and an AGM's name in the
+BM/ABM column means the HQ has no BM/ABM. A senior's sales, collection,
+salary and expenses are their juniors' added up, plus their own salary and
+expenses. Sales are each KAM's own; collection is the KAM's own when the
+review sheet has it, else the HQ's P&L collection shared among its KAMs by
+sales, so juniors' collection adds up to their senior's.
+
 Screen (`/pnl`): month chips, company KPI cards (including admin CTC, admin
 expenses and marketing expenses), then HQ / BM-ABM Team /
 State / AGM Zone / Employee tabs, each with a profit/loss bar chart (losses in red) and a

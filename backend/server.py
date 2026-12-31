@@ -2523,6 +2523,8 @@ def org_name(v) -> Optional[str]:
     if v is None or isinstance(v, (int, float)):
         return None
     s = re.sub(r"\s+", " ", str(v)).strip()
+    if s.lower().strip(".") in ("n/a", "na", "-", "--", "nil", "none", "null"):
+        return None
     return s or None
 
 
@@ -2587,6 +2589,19 @@ def org_name_score(org: str, review: Optional[str]) -> int:
         return 3
     if a[0] == b[0] and all(any(t.startswith(x) for t in b[1:]) for x in a[1:]):
         return 2
+    # Every part of the name found, in any order, with initials for letters:
+    # "S B Mishra" ~ "Satya Brat Mishra", "G srinivas" ~ "Srinivasa G",
+    # "Laxmi Prasad" ~ "Kusi Laxmi Prasad"
+    if len(a) > 1:
+        rest = list(b)
+        for x in a:
+            hit = next((t for t in rest if (t == x if len(x) == 1 else t.startswith(x) or x.startswith(t) and len(t) > 2)), None)
+            if hit is None:
+                break
+            rest.remove(hit)
+        else:
+            if any(len(x) > 2 for x in a):
+                return 2
     # Spelt a little differently in the two sheets: "Ajay Srivastva" ~ "Ajay Srivastava"
     ratio = difflib.SequenceMatcher(None, letters_key(org), letters_key(review)).ratio()
     if ratio >= 0.9 or (a[0] == b[0] and len(a) > 1 and len(b) > 1 and ratio >= 0.8):
@@ -2626,8 +2641,12 @@ def org_match_reviews(org_rows: List[dict], reviews: List[dict]) -> dict:
         if lvl != "kam":
             continue
         cands = [i for i in by_hq.get(hq_key(hq), []) if i not in used]
+        loose = not cands
+        if loose:  # "Lucknow 1" on one sheet, "Lucknow" on the other: names must agree too
+            cands = [i for i, r in enumerate(reviews)
+                     if i not in used and letters_key(r.get("hq")) and letters_key(r.get("hq")) == letters_key(hq)]
         scored = sorted(((org_name_score(name, reviews[i].get("name")), i) for i in cands), key=lambda t: -t[0])
-        if scored and (scored[0][0] > 0 or len(scored) == 1):
+        if scored and (scored[0][0] > 0 or (len(scored) == 1 and not loose)):
             match[pid] = scored[0][1]
             used.add(scored[0][1])
     # Everyone else by name: exact names first, so "Amit" (a KAM) cannot take
@@ -2648,26 +2667,43 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
     """Employee-wise P&L along the organogram -> (rows, used review indexes,
     unmatched people). A person's CTC and expenses are their own plus everyone
     under them; their sales and collection are those of every HQ under them.
-    A KAM's HQ takes its sales / collection from the KAM's Employee Review row,
-    else from `hq_fallback` ({hq key: {"sales", "collection"}}); with no
-    collection the sales figure stands in as income."""
+    Sales are each KAM's own (Employee Review sheet); an HQ none of whose KAMs
+    has a sales figure there takes the P&L sheet's (or Territory's) figure from
+    `hq_fallback` ({hq key: {"sales", "collection"}}). Collection is the KAM's
+    own when given, else the HQ's P&L collection shared among its KAMs by
+    sales; with no collection anywhere, sales stands in as income."""
     hq_fallback = hq_fallback or {}
     match = org_match_reviews(org_rows, reviews)
-    people, hqs, fallback_used = {}, [], set()
+    people = {}
+
+    # Each organogram row is one KAM (or a vacant post) at an HQ
+    units = []
     for row in org_rows:
         kam = row.get("kam")
         kam_pid = None if is_vacant(kam) else org_person_id("kam", kam, row.get("hq"))
         rev = reviews[match[kam_pid]] if kam_pid in match else {}
-        sales, collection = rev.get("sales"), rev.get("collection")
-        hk = hq_key(row.get("hq"))
-        if sales is None and collection is None and hk in hq_fallback and hk not in fallback_used:
-            fallback_used.add(hk)  # an HQ named twice takes the figure once
-            sales, collection = hq_fallback[hk].get("sales"), hq_fallback[hk].get("collection")
-        from_sales = collection is None
-        hq = {"hq": row.get("hq"), "kam": kam, "sales": sales or 0.0,
-              "collection": (sales or 0.0) if from_sales else collection,
-              "income_from_sales": from_sales and sales is not None}
-        hqs.append(hq)
+        units.append({"hq": row.get("hq"), "kam": kam, "key": hq_key(row.get("hq")),
+                      "sales": rev.get("sales"), "collection": rev.get("collection")})
+    by_hq = {}
+    for u in units:
+        by_hq.setdefault(u["key"], []).append(u)
+    for key, group in by_hq.items():
+        fb = hq_fallback.get(key) or {}
+        if all(u["sales"] is None for u in group) and fb.get("sales") is not None:
+            group[0]["sales"] = fb["sales"]
+        for u in group:
+            u["sales"] = u["sales"] or 0.0
+        if fb.get("collection") is not None and all(u["collection"] is None for u in group):
+            total = sum(u["sales"] for u in group)
+            for i, u in enumerate(group):
+                share = (u["sales"] / total) if total else (1.0 if i == 0 else 0.0)
+                u["collection"] = fb["collection"] * share
+        for u in group:
+            u["income_from_sales"] = u["collection"] is None and u["sales"] != 0
+            if u["collection"] is None:
+                u["collection"] = u["sales"]
+
+    for row, hq in zip(org_rows, units):
         chain = []
         for lvl in ORG_LEVELS:
             name = row.get(lvl)
@@ -2705,7 +2741,8 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
         collection = sum(h["collection"] for h in p["hqs"])
         row = {"name": p["name"], "designation": (rev or {}).get("designation") or ORG_LEVEL_LABELS[p["level"]],
                "level": ORG_LEVEL_LABELS[p["level"]], "hq": p["hq"] or (rev or {}).get("hq"),
-               "reports_to": p["reports_to"], "team_size": len(team), "hq_count": len(p["hqs"]),
+               "reports_to": p["reports_to"], "team_size": len(team),
+               "hq_count": len({h["key"] for h in p["hqs"]}),
                **pnl_figures(ctc, exp, sales, collection),
                "own_ctc": round(own_ctc, 2), "own_expenses": round(own_exp, 2),
                "income_from_sales": any(h["income_from_sales"] for h in p["hqs"]),
@@ -2717,6 +2754,57 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
                            "collection": round(h["collection"], 2)} for h in p["hqs"]]
         out.append(row)
     return out, set(match.values()), unmatched
+
+
+# Designations that are not field sales staff: left out of the reporting line
+ORG_NON_FIELD_WORDS = ("HR", "ADMIN", "DISPATCH", "MARKETING", "SUPPORT", "PRODUCT", "ACCOUNT", "OFFICE")
+
+
+def org_is_field_kam(designation: Optional[str]) -> bool:
+    """Someone listed in an HQ's KAM column who belongs in the reporting line:
+    anyone but office staff (HR, admin, dispatch, marketing, sales support,
+    product executives, accounts)."""
+    d = (designation or "").upper()
+    if not d.strip() or "KEY ACCOUNT" in d or "KAM" in d.split():
+        return True
+    return not any(re.search(rf"\b{w}", d) for w in ORG_NON_FIELD_WORDS)
+
+
+def org_rows_from_pnl(entries: List[dict], reviews: Optional[List[dict]] = None) -> List[dict]:
+    """Reporting line from the P&L sheet's HQ rows, for when no organogram has
+    been uploaded: each HQ's BM/ABM, AGM and General Manager columns, and its
+    KAM column, which may list several people ("A, B, C"). Anyone named as a
+    BM/ABM, AGM or GM anywhere is a manager, not a KAM, and office staff
+    (by their Employee Review designation) are left out. Where a manager's
+    name fills the BM/ABM column too (no BM/ABM), that level is empty."""
+    if not any(org_name(e.get(f)) for e in entries for f in ("team", "agm", "gm")):
+        return []
+    designation = {name_key(r.get("name")): r.get("designation") for r in reviews or []}
+
+    def manager(v):
+        # Office staff (e.g. a marketing manager) named in a manager column are not in the line
+        n = org_name(v)
+        d = (designation.get(name_key(n)) or "").upper() if n else ""
+        if n and "KEY ACCOUNT" not in d and any(re.search(rf"\b{w}", d) for w in ORG_NON_FIELD_WORDS):
+            return None
+        return n
+
+    managers = {name_key(org_name(e.get(f))) for e in entries for f in ("team", "agm", "gm") if org_name(e.get(f))}
+    rows = []
+    for e in entries:
+        hq = org_name(e.get("hq"))
+        if not hq:
+            continue
+        agm, gm = manager(e.get("agm")), manager(e.get("gm"))
+        team = manager(e.get("team"))
+        if team and name_key(team) in {name_key(agm), name_key(gm)}:
+            team = None
+        kams = [k for k in (org_name(x) for x in re.split(r"[,;/\n]", e.get("kam") or ""))
+                if k and not is_vacant(k) and name_key(k) not in managers
+                and org_is_field_kam(designation.get(name_key(k)))]
+        for k in kams or [None]:  # an HQ with no KAM still carries its sales
+            rows.append({"hq": hq, "kam": k or "Vacant", "abm": team, "bm": None, "agm": agm, "gm": gm})
+    return rows
 
 
 def org_hierarchy_by_hq(org_rows: List[dict]) -> dict:
@@ -2923,10 +3011,18 @@ async def pnl_employee_rows(month: str, entries: List[dict], org_rows: List[dict
     organogram, the people on it are rolled up along it (see org_pnl); anyone
     else on the Employee Review sheet is shown on their own figures."""
     reviews = await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)
+    source = "organogram"
+    if not org_rows:
+        # No organogram uploaded: the P&L sheet's own KAM, BM/ABM, AGM and GM
+        # columns give the reporting line for each HQ
+        org_rows = org_rows_from_pnl(entries, reviews)
+        source = "pnl_sheet"
     if not org_rows:
         return pnl_employees(reviews), None
     meta = await db.app_meta.find_one({"key": "org_chart"}, {"_id": 0}) or {}
-    info = {"uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
+    if source == "pnl_sheet":
+        meta = {}
+    info = {"source": source, "uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
             "hq_count": len(org_rows), "unmatched": [], "review_rows": len(reviews)}
     if not reviews:
         return [], info
