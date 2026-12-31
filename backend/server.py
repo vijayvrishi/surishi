@@ -2770,7 +2770,8 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
             jp = people[j]
             c, e = own(j)
             team.append({"name": jp["name"], "level": ORG_LEVEL_LABELS[jp["level"]], "hq": jp["hq"],
-                         "ctc": round(c, 2), "expenses": round(e, 2), "matched": j in match})
+                         "ctc": round(c, 2), "expenses": round(e, 2), "matched": j in match,
+                         "review_key": review_key(reviews[match[j]]) if j in match else None})
         ctc = own_ctc + sum(t["ctc"] for t in team)
         exp = own_exp + sum(t["expenses"] for t in team)
         sales = sum(h["sales"] for h in p["hqs"])
@@ -3899,6 +3900,7 @@ async def review_rows(month: Optional[str], rules: Optional[dict] = None) -> Lis
         row["own_sales"], row["own_cost"] = own["sales"], own["cost"]
         row["team_size"] = team.get("team_size") if team else None
         row["team_level"] = team.get("level") if team else None
+        row["team_keys"] = [t["review_key"] for t in (team or {}).get("team") or [] if t.get("review_key")]
         rows.append(row)
     return rows
 
@@ -4511,15 +4513,25 @@ async def dashboard(user: dict = Depends(require_feature("dashboard"))):
 REPORT_TREND_MONTHS = 6
 
 
-def review_group_row(name: str, emps: List[dict], show_money: bool) -> dict:
+def review_group_row(name: str, emps: List[dict], show_money: bool, team: bool = False) -> dict:
     """One HQ's or designation's line in the report. Sales and cost totals are
     for the chairman only; everyone with access sees sales as a % of cost."""
     def mean(field):
         vals = [e[field] for e in emps if e[field] is not None]
         return round(sum(vals) / len(vals), 1) if vals else None
-    # Each person once, on their own figures: a manager's team figures would count their juniors twice
-    def own(e, f):
-        return e.get("own_" + f, e[f])
+    # Each person once. On own figures by default (an HQ's or the company's
+    # total); with team=True (designation-wise) a manager counts with their
+    # team's sales and CTC + expenses, as in P&L, and anyone already inside
+    # another listed manager's team is not counted again
+    if team:
+        inside = {k for e in emps for k in e.get("team_keys") or []}
+        counted = [e for e in emps if e.get("key") not in inside]
+
+        def own(e, f):
+            return e[f] if e in counted else None
+    else:
+        def own(e, f):
+            return e.get("own_" + f, e[f])
     paired = [e for e in emps if own(e, "sales") is not None and own(e, "cost") is not None]
     sales = sum(own(e, "sales") for e in paired)
     cost = sum(own(e, "cost") for e in paired)
@@ -4534,11 +4546,11 @@ def review_group_row(name: str, emps: List[dict], show_money: bool) -> dict:
     }
 
 
-def review_groups(emps: List[dict], key: str, show_money: bool) -> List[dict]:
+def review_groups(emps: List[dict], key: str, show_money: bool, team: bool = False) -> List[dict]:
     groups = {}
     for e in emps:
         groups.setdefault(e.get(key) or "Unassigned", []).append(e)
-    rows = [review_group_row(name, items, show_money) for name, items in groups.items()]
+    rows = [review_group_row(name, items, show_money, team) for name, items in groups.items()]
     rows.sort(key=lambda r: (r["name"] == "Unassigned", -r["employees"], r["name"].lower()))
     return rows
 
@@ -4596,9 +4608,14 @@ async def build_report(month: Optional[str], user: dict) -> dict:
         "month": month, "months": rv["months"], "summary": rv["summary"], "thresholds": rv["thresholds"],
         "show_money": chairman,
         "by_hq": review_groups(emps, "hq", chairman),
-        "by_designation": review_groups(emps, "designation", chairman),
-        "low_performers": [{k: e[k] for k in ("name", "designation", "hq", "avg_calls", "avg_hours",
-                                               "tp_deviation_pct", "reasons")}
+        "by_designation": review_groups(emps, "designation", chairman, team=True),
+        # A manager's sales and CTC + expenses are their team's; amounts for the chairman only
+        "low_performers": [{**{k: e[k] for k in ("name", "designation", "hq", "avg_calls", "avg_hours",
+                                                 "tp_deviation_pct", "reasons")},
+                            "team_size": e.get("team_size"),
+                            "sales_to_cost_pct": round(e["sales"] / e["cost"] * 100, 1)
+                            if e["sales"] is not None and e["cost"] else None,
+                            "sales": e["sales"] if chairman else None, "cost": e["cost"] if chairman else None}
                            for e in emps if e["low_performer"]],
         "trend": trend, "pnl": pnl, "meetings": meetings,
     }
@@ -4644,8 +4661,13 @@ def report_tables(data: dict) -> List[tuple]:
     group_table("HQ-wise", data["by_hq"], "HQ")
     group_table("Designation-wise", data["by_designation"], "Designation")
     if data["low_performers"]:
-        out.append(("Low Performers", ["Employee", "Designation", "HQ", "Avg Calls", "Avg Hours", "TP Dev %", "Reasons"],
-                    [[e["name"], e["designation"], e["hq"], e["avg_calls"], e["avg_hours"], e["tp_deviation_pct"],
+        lp_money = data.get("show_money")
+        out.append(("Low Performers", ["Employee", "Designation", "HQ"] +
+                    (["Sales", "CTC + Expenses"] if lp_money else []) +
+                    ["Sales % of Cost", "Avg Calls", "Avg Hours", "TP Dev %", "Reasons"],
+                    [[e["name"] + (f" (team of {e['team_size']})" if e.get("team_size") else ""), e["designation"], e["hq"]] +
+                     ([e.get("sales"), e.get("cost")] if lp_money else []) +
+                     [e.get("sales_to_cost_pct"), e["avg_calls"], e["avg_hours"], e["tp_deviation_pct"],
                       "; ".join(e["reasons"])] for e in data["low_performers"]]))
     if len(data["trend"]) > 1:
         head = ["Month", "Employees", "Low Performers"] + (["Sales"] if money else []) + \

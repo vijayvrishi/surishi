@@ -97,8 +97,10 @@ export default function Reports() {
 
           {data.trend.length > 1 && <TrendCard trend={data.trend} money={money} />}
 
-          <GroupTable title="HQ-wise" label="HQ" rows={data.by_hq} money={money} t={t} />
-          <GroupTable title="Designation-wise" label="Designation" rows={data.by_designation} money={money} t={t} />
+          <GroupTable title="HQ-wise" label="HQ" rows={data.by_hq} money={money} t={t}
+                      note="Each person at their own HQ, on their own sales and CTC + expenses." />
+          <GroupTable title="Designation-wise" label="Designation" rows={data.by_designation} money={money} t={t}
+                      note="Managers count with their team's sales and CTC + expenses, as in P&L; nobody is counted twice." />
 
           {data.low_performers.length > 0 && (
             <div className="card card-pad" style={{ marginBottom: 16 }}>
@@ -106,14 +108,24 @@ export default function Reports() {
               <div className="scroll-x">
                 <table className="data-table">
                   <thead>
-                    <tr><th>Employee</th><th>Designation</th><th>HQ</th><th>Avg Calls</th><th>Avg Hours</th><th>TP Dev %</th><th>Why</th></tr>
+                    <tr>
+                      <th>Employee</th><th>Designation</th><th>HQ</th>
+                      {money && <><th>Sales</th><th>CTC + Expenses</th></>}
+                      <th title="Sales as a percentage of CTC + expenses; for a manager, the team's">Sales % of Cost</th>
+                      <th>Avg Calls</th><th>Avg Hours</th><th>TP Dev %</th><th>Why</th>
+                    </tr>
                   </thead>
                   <tbody>
                     {data.low_performers.map((e, i) => (
                       <tr key={`${e.name}-${i}`}>
-                        <td style={{ fontWeight: 600 }}>{e.name}</td>
+                        <td style={{ fontWeight: 600 }}>
+                          {e.name}
+                          {e.team_size ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>team of {e.team_size}</div> : null}
+                        </td>
                         <td>{e.designation || "—"}</td>
                         <td>{e.hq || "—"}</td>
+                        {money && <><td>{rupeesShort(e.sales)}</td><td>{rupeesShort(e.cost)}</td></>}
+                        <td style={e.sales_to_cost_pct != null && e.sales_to_cost_pct < 100 ? BAD : undefined}>{num(e.sales_to_cost_pct, "%")}</td>
                         <td style={e.avg_calls != null && e.avg_calls < t.avg_calls ? BAD : undefined}>{num(e.avg_calls)}</td>
                         <td style={e.avg_hours != null && e.avg_hours < t.avg_hours ? BAD : undefined}>{num(e.avg_hours)}</td>
                         <td>{num(e.tp_deviation_pct, "%")}</td>
@@ -178,11 +190,12 @@ function TrendCard({ trend, money }) {
   );
 }
 
-function GroupTable({ title, label, rows, money, t }) {
+function GroupTable({ title, label, rows, money, t, note }) {
   if (!rows || rows.length === 0) return null;
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>
       <h3>{title}</h3>
+      {note && <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 8 }}>{note}</div>}
       <div className="scroll-x">
         <table className="data-table">
           <thead>

@@ -464,7 +464,7 @@ function ReviewRulesCard() {
 
       <h3 style={{ marginTop: 22 }}>Employee Review Minimums</h3>
       <p style={{ fontSize: 13, color: "var(--ink-500)", marginBottom: 12 }}>
-        Below any of these an employee is a low performer (sales below their own CTC + expenses always counts).
+        Below any of these an employee is a low performer (sales below CTC + expenses always counts; for a manager, the team's sales against the team's CTC + expenses, as in P&amp;L).
         Leave a designation's box empty to use the default. Target achieved % counts once the month's territory
         sheet is complete.
       </p>
