@@ -510,7 +510,9 @@ function LevelView({ level, label, rows: allRows, full, onSelect }) {
 // Organogram status above Employee-wise P&L (chairman only)
 function OrgNote({ org, onView }) {
   const [open, setOpen] = useState(false);
+  const [openPlaced, setOpenPlaced] = useState(false);
   const missing = org.unmatched || [];
+  const placed = org.placed || [];
   return (
     <div className="card card-pad" style={{ marginBottom: 12, fontSize: 13 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -530,6 +532,20 @@ function OrgNote({ org, onView }) {
       {org.review_rows === 0 && (
         <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
           No Employee Review sheet for this month yet, so there are no figures to roll up.
+        </div>
+      )}
+      {placed.length > 0 && (
+        <div style={{ marginTop: 6, color: "var(--ink-700)" }}>
+          {placed.length} {placed.length === 1 ? "person" : "people"} on this month's Employee Review sheet but not on
+          the organogram {placed.length === 1 ? "was" : "were"} placed under their HQ's managers.{" "}
+          <button className="btn btn-outline btn-sm" style={{ padding: "1px 8px" }} onClick={() => setOpenPlaced(!openPlaced)}>
+            {openPlaced ? "Hide" : "Show"}
+          </button>
+          {openPlaced && (
+            <div style={{ marginTop: 6 }}>
+              {placed.map((m) => `${m.name} (${m.hq}${m.under ? ` → ${m.under}` : ""}${m.from === "pnl_sheet" ? ", from P&L sheet" : ""})`).join(" · ")}
+            </div>
+          )}
         </div>
       )}
       {missing.length > 0 && (

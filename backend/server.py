@@ -2593,15 +2593,21 @@ def org_name_score(org: str, review: Optional[str]) -> int:
     # "S B Mishra" ~ "Satya Brat Mishra", "G srinivas" ~ "Srinivasa G",
     # "Laxmi Prasad" ~ "Kusi Laxmi Prasad"
     if len(a) > 1:
-        rest = list(b)
+        rest, fuzzy = list(b), False
         for x in a:
-            hit = next((t for t in rest if (t == x if len(x) == 1 else t.startswith(x) or x.startswith(t) and len(t) > 2)), None)
+            hit = next((t for t in rest if (t[0] == x if len(x) == 1 else
+                                             t == x[0] if len(t) == 1 else
+                                             t.startswith(x) or (x.startswith(t) and len(t) > 2))), None)
+            if hit is None and len(x) > 3:  # a part spelt a little differently: "Chaoudhury" ~ "Chaudhary"
+                hit = next((t for t in rest if len(t) > 3
+                            and difflib.SequenceMatcher(None, x, t).ratio() >= 0.8), None)
+                fuzzy = fuzzy or hit is not None
             if hit is None:
                 break
             rest.remove(hit)
         else:
             if any(len(x) > 2 for x in a):
-                return 2
+                return 1 if fuzzy else 2
     # Spelt a little differently in the two sheets: "Ajay Srivastva" ~ "Ajay Srivastava"
     ratio = difflib.SequenceMatcher(None, letters_key(org), letters_key(review)).ratio()
     if ratio >= 0.9 or (a[0] == b[0] and len(a) > 1 and len(b) > 1 and ratio >= 0.8):
@@ -2684,9 +2690,19 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
         rev = reviews[match[kam_pid]] if kam_pid in match else {}
         units.append({"hq": row.get("hq"), "kam": kam, "key": hq_key(row.get("hq")),
                       "sales": rev.get("sales"), "collection": rev.get("collection")})
+    # HQs are grouped as the P&L sheet has them: "Meerut 1", "Meerut 2" and
+    # "Meerut-3" on the organogram share the sheet's one "MEERUT" figure
+    letters_fb = {}
+    for k in hq_fallback:
+        letters_fb.setdefault(re.sub(r"[^a-z]+", "", k), []).append(k)
+    exact = {u["key"] for u in units}
     by_hq = {}
     for u in units:
-        by_hq.setdefault(u["key"], []).append(u)
+        group = u["key"]
+        if group not in hq_fallback:
+            cands = [k for k in letters_fb.get(re.sub(r"[^a-z]+", "", group), []) if k not in exact]
+            group = cands[0] if len(cands) == 1 else group
+        by_hq.setdefault(group, []).append(u)
     for key, group in by_hq.items():
         fb = hq_fallback.get(key) or {}
         if all(u["sales"] is None for u in group) and fb.get("sales") is not None:
@@ -2805,6 +2821,72 @@ def org_rows_from_pnl(entries: List[dict], reviews: Optional[List[dict]] = None)
         for k in kams or [None]:  # an HQ with no KAM still carries its sales
             rows.append({"hq": hq, "kam": k or "Vacant", "abm": team, "bm": None, "agm": agm, "gm": gm})
     return rows
+
+
+def org_place_missing(org_rows: List[dict], reviews: List[dict], entries: List[dict]):
+    """Put people on the Employee Review sheet who are not on the organogram
+    (e.g. KAMs who joined after it was made) into the line, so their seniors'
+    totals include them -> (rows, placed). Someone at an HQ on the organogram
+    goes under that HQ's managers there; at an HQ the organogram does not
+    have, under the managers the P&L sheet names for it (matched to the
+    organogram's managers by name where they are the same people). Office
+    staff, vacant posts and people at no known HQ stay out."""
+    designation = {name_key(r.get("name")): (r.get("designation") or "").upper() for r in reviews}
+
+    def office(n):
+        d = designation.get(name_key(n), "")
+        return "KEY ACCOUNT" not in d and any(re.search(rf"\b{w}", d) for w in ORG_NON_FIELD_WORDS)
+
+    used = set(org_match_reviews(org_rows, reviews).values())
+    by_key, by_letters = {}, {}
+    for r in org_rows:
+        by_key.setdefault(hq_key(r.get("hq")), r)
+        by_letters.setdefault(letters_key(r.get("hq")), r)
+    pnl_by_letters = {letters_key(e.get("hq")): e for e in entries if org_name(e.get("hq"))}
+    org_mgrs = []
+    for r in org_rows:
+        for lvl in ORG_MANAGER_LEVELS:
+            n = r.get(lvl)
+            if not is_vacant(n) and (lvl, n) not in org_mgrs:
+                org_mgrs.append((lvl, n))
+
+    def org_manager(n):
+        best = max(((org_name_score(m, n), -i, lvl, m) for i, (lvl, m) in enumerate(org_mgrs)), default=None)
+        return (best[2], best[3]) if best and best[0] >= 1 else None
+
+    pending = [r for i, r in enumerate(reviews)
+               if i not in used and not is_vacant(r.get("name")) and org_name(r.get("hq"))
+               and org_is_field_kam(r.get("designation"))]
+    # HQs the organogram does not have: the P&L sheet's managers for them
+    pnl_lines, new_managers = {}, set()
+    for r in pending:
+        lk = letters_key(r["hq"])
+        if by_key.get(hq_key(r["hq"])) or by_letters.get(lk) or lk in pnl_lines or lk not in pnl_by_letters:
+            continue
+        e = pnl_by_letters[lk]
+        line = {lvl: None for lvl in ORG_MANAGER_LEVELS}
+        for col, default in (("team", "abm"), ("agm", "agm"), ("gm", "gm")):
+            n = org_name(e.get(col))
+            if not n or office(n):
+                continue
+            lvl, name = org_manager(n) or (default, n)
+            if line[lvl] is None and name not in line.values():
+                line[lvl] = name
+        pnl_lines[lk] = line
+        new_managers |= {name_key(v) for v in line.values() if v}
+    extra, placed = [], []
+    for r in pending:
+        if name_key(r["name"]) in new_managers:
+            continue  # placed as a manager above
+        base = by_key.get(hq_key(r["hq"])) or by_letters.get(letters_key(r["hq"]))
+        line = {lvl: base.get(lvl) for lvl in ORG_MANAGER_LEVELS} if base else pnl_lines.get(letters_key(r["hq"]))
+        if line is None:
+            continue
+        extra.append({"hq": r["hq"], "kam": r["name"], **line})
+        placed.append({"name": r["name"], "hq": r["hq"], "designation": r.get("designation"),
+                       "under": next((line[lvl] for lvl in ORG_MANAGER_LEVELS if not is_vacant(line.get(lvl))), None),
+                       "from": "organogram" if base else "pnl_sheet"})
+    return org_rows + extra, placed
 
 
 def org_hierarchy_by_hq(org_rows: List[dict]) -> dict:
@@ -3023,9 +3105,12 @@ async def pnl_employee_rows(month: str, entries: List[dict], org_rows: List[dict
     if source == "pnl_sheet":
         meta = {}
     info = {"source": source, "uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
-            "hq_count": len(org_rows), "unmatched": [], "review_rows": len(reviews)}
+            "hq_count": len({hq_key(r.get("hq")) for r in org_rows}), "unmatched": [], "placed": [],
+            "review_rows": len(reviews)}
     if not reviews:
         return [], info
+    if source == "organogram":
+        org_rows, info["placed"] = org_place_missing(org_rows, reviews, entries)
     fallback = {}
     for e in entries:
         k = hq_key(e.get("hq"))
