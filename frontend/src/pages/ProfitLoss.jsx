@@ -514,11 +514,18 @@ function OrgNote({ org, onView }) {
   return (
     <div className="card card-pad" style={{ marginBottom: 12, fontSize: 13 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <span>
-          <b>Organogram</b> · {org.hq_count} HQs{org.filename ? ` · ${org.filename}` : ""}
-          {org.uploaded_at ? ` · uploaded ${new Date(org.uploaded_at).toLocaleDateString("en-IN")}` : ""}
-        </span>
-        <button className="btn btn-outline btn-sm" onClick={onView}>View Organogram</button>
+        {org.source === "pnl_sheet" ? (
+          <span>
+            <b>Reporting line</b> · from the P&amp;L sheet's KAM, BM/ABM, AGM and GM columns ({org.hq_count} HQs).
+            Upload an organogram to add the BM / Sr BM level.
+          </span>
+        ) : (
+          <span>
+            <b>Organogram</b> · {org.hq_count} HQs{org.filename ? ` · ${org.filename}` : ""}
+            {org.uploaded_at ? ` · uploaded ${new Date(org.uploaded_at).toLocaleDateString("en-IN")}` : ""}
+          </span>
+        )}
+        {org.source !== "pnl_sheet" && <button className="btn btn-outline btn-sm" onClick={onView}>View Organogram</button>}
       </div>
       {org.review_rows === 0 && (
         <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
@@ -527,7 +534,7 @@ function OrgNote({ org, onView }) {
       )}
       {missing.length > 0 && (
         <div style={{ marginTop: 6, color: "var(--warn)" }}>
-          {missing.length} {missing.length === 1 ? "person" : "people"} on the organogram not found in this month's
+          {missing.length} {missing.length === 1 ? "person" : "people"} in the reporting line not found in this month's
           Employee Review sheet; their own CTC and expenses count as 0.{" "}
           <button className="btn btn-outline btn-sm" style={{ padding: "1px 8px" }} onClick={() => setOpen(!open)}>
             {open ? "Hide" : "Show"}

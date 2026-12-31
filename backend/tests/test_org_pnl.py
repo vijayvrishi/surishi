@@ -258,3 +258,96 @@ class TestEndpoints:
         assert post_file(api, "/api/pnl/upload", head, wb).status_code == 200
         hq = api.get("/api/pnl?month=2026-12", headers=head).json()["levels"]["hq"][0]
         assert (hq["kam"], hq["team"], hq["agm"], hq["gm"]) == ("Shubham", "Indresh Pandey", "Vicky Kapoor", "S B Mishra")
+
+
+class TestFromPnlSheet:
+    """No organogram uploaded: the P&L sheet's KAM / BM-ABM / AGM / GM columns give the line."""
+
+    def test_rows_from_pnl(self):
+        entries = [{"hq": "Lucknow 1", "kam": "vipin Chauratia", "team": "Ajay Srivastva", "agm": "Vicky Kapoor",
+                    "gm": "S B Mishra"}]
+        assert server.org_rows_from_pnl(entries) == [{"hq": "Lucknow 1", "kam": "vipin Chauratia",
+                                                       "abm": "Ajay Srivastva", "bm": None, "agm": "Vicky Kapoor",
+                                                       "gm": "S B Mishra"}]
+        assert server.org_rows_from_pnl([{"hq": "X", "kam": "Y"}]) == []
+
+    def test_senior_totals_juniors_without_organogram(self, api):
+        head = api.add_user("chairman")
+        wb = Workbook()
+        wb.active.append(["Month", "HQ", "KAM", "BM/ABM", "AGM", "General Manager", "CTC", "Expenses", "Sales", "Collection"])
+        wb.active.append(["2026-12", "Lucknow-1", "Vipin", "Ajay Srivastva", "Vicky Kapoor", "S B Mishra", 1, 1, 1, 1])
+        wb.active.append(["2026-12", "Lucknow 2", "Akash Singh", "Ajay Srivastva", "Vicky Kapoor", "S B Mishra", 1, 1, 1, 1])
+        wb.active.append(["2026-12", "Meerut 1", "Gaurav", None, "Vicky Kapoor", "S B Mishra", 1, 1, 1, 1])
+        assert post_file(api, "/api/pnl/upload", head, wb).status_code == 200
+        seed_reviews(api)
+        data = api.get("/api/pnl?month=2026-12", headers=head).json()
+        assert data["org"]["source"] == "pnl_sheet"
+        emp = by_name(data["levels"]["employee"])
+        a, v = emp["Ajay Srivastva"], emp["Vicky Kapoor"]
+        assert a["ctc"] == 80000 + 30000 + 30000 and a["sales"] == 500000 + 300000
+        assert v["ctc"] == 150000 + a["ctc"] + 20000 and v["sales"] == a["sales"] + 100000
+        assert v["expenses"] == 30000 + 20000 + 10000 + 5000 + 4000
+
+
+class TestRealSheetShape:
+    """The P&L sheet as uploaded: the KAM column lists everyone at the HQ
+    (managers too), "N/A" for no AGM, the AGM's name in BM/ABM where there is
+    no BM, office staff at Delhi; managers have 0 sales and no review row has
+    a collection figure."""
+
+    ENTRIES = [
+        {"hq": "JAIPUR", "kam": "ADITYA GROVER, DHEERAJ BABBAR, SUMIT KAPOOR", "team": "SUMIT KAPOOR",
+         "agm": "VICKY KAPOOR", "gm": "SATYA BRAT MISHRA", "sales": 380000.0, "collection": 343000.0},
+        {"hq": "Kanpur", "kam": "RISHABH RATHORE", "team": "VICKY KAPOOR", "agm": "VICKY KAPOOR",
+         "gm": "SATYA BRAT MISHRA", "sales": 0.0, "collection": 0.0},
+        {"hq": "DELHI", "kam": "AMANDIP, SAGAR MOHAN, SATYA BRAT MISHRA, VICKY KAPOOR", "team": "N/A",
+         "agm": "VICKY KAPOOR", "gm": "SATYA BRAT MISHRA", "sales": 150000.0, "collection": 60000.0},
+        {"hq": "MUMBAI1", "kam": "VISHWAJEET CHAUDHARY", "team": "VISHAL BHATIA", "agm": "N/A",
+         "gm": "SATYA BRAT MISHRA", "sales": 10000.0, "collection": 5000.0},
+        {"hq": "N/A", "kam": "Vacant", "team": "N/A", "agm": "N/A", "gm": "N/A", "sales": 1.0, "collection": 1.0},
+    ]
+    REVIEWS = [
+        {"name": "ADITYA GROVER", "designation": "KEY ACCOUNT MANAGER", "hq": "JAIPUR", "sales": 210000.0, "ctc": 40000.0, "expenses": 10000.0},
+        {"name": "DHEERAJ BABBAR", "designation": "KEY ACCOUNT MANAGER", "hq": "JAIPUR", "sales": 170000.0, "ctc": 30000.0, "expenses": 8000.0},
+        {"name": "SUMIT KAPOOR", "designation": "BUSINESS MANAGER", "hq": "JAIPUR", "sales": 0.0, "ctc": 70000.0, "expenses": 40000.0},
+        {"name": "RISHABH RATHORE", "designation": "KEY ACCOUNT MANAGER", "hq": "Kanpur", "sales": 55000.0, "ctc": 26000.0, "expenses": 6000.0},
+        {"name": "AMANDIP", "designation": "KEY ACCOUNT MANAGER", "hq": "DELHI", "sales": 150000.0, "ctc": 26000.0, "expenses": 6000.0},
+        {"name": "SAGAR MOHAN", "designation": "ZONAL PRODUCT EXECUTIVE", "hq": "DELHI", "sales": 0.0, "ctc": 40000.0, "expenses": 700.0},
+        {"name": "VICKY KAPOOR", "designation": "AGM - ASSISTANT GENERAL MANAGER", "hq": "DELHI", "sales": 0.0, "ctc": 106000.0, "expenses": 66000.0},
+        {"name": "SATYA BRAT MISHRA", "designation": "GENERAL MANAGER", "hq": "DELHI", "sales": 0.0, "ctc": 89000.0, "expenses": 82000.0},
+        {"name": "VISHAL BHATIA", "designation": "MARKETING MANAGER", "hq": "DELHI", "sales": 0.0, "ctc": 140000.0, "expenses": 42000.0},
+        {"name": "VISHWAJEET CHAUDHARY", "designation": "SENIOR BUSINESS MANAGER", "hq": "MUMBAI1", "sales": 0.0, "ctc": 100000.0, "expenses": 11000.0},
+    ]
+
+    def rollup(self):
+        org = server.org_rows_from_pnl(self.ENTRIES, self.REVIEWS)
+        fb = {server.hq_key(e["hq"]): {"sales": e["sales"], "collection": e["collection"]} for e in self.ENTRIES}
+        rows, used, unmatched = server.org_pnl(org, self.REVIEWS, fb)
+        return org, by_name(rows), used
+
+    def test_reporting_line(self):
+        org, rows, _ = self.rollup()
+        assert {(r["hq"], r["kam"]) for r in org} == {("JAIPUR", "ADITYA GROVER"), ("JAIPUR", "DHEERAJ BABBAR"),
+                                                      ("Kanpur", "RISHABH RATHORE"), ("DELHI", "AMANDIP"),
+                                                      ("MUMBAI1", "VISHWAJEET CHAUDHARY")}
+        assert rows["RISHABH RATHORE"]["reports_to"] == "VICKY KAPOOR"  # AGM in the BM/ABM column
+        assert rows["SUMIT KAPOOR"]["level"] == "ABM / BM" and rows["SUMIT KAPOOR"]["reports_to"] == "VICKY KAPOOR"
+        assert "VISHAL BHATIA" not in rows and "SAGAR MOHAN" not in rows  # office staff
+        # a Senior BM named only in the KAM column is a field person under the GM (no AGM)
+        assert rows["VISHWAJEET CHAUDHARY"]["reports_to"] == "SATYA BRAT MISHRA"
+
+    def test_senior_totals_juniors(self):
+        _, rows, _ = self.rollup()
+        s, v, g = rows["SUMIT KAPOOR"], rows["VICKY KAPOOR"], rows["SATYA BRAT MISHRA"]
+        assert s["sales"] == 210000 + 170000 and s["ctc"] == 70000 + 40000 + 30000
+        assert s["expenses"] == 40000 + 10000 + 8000
+        # HQ collection shared by sales: Jaipur 343000 between Aditya and Dheeraj
+        assert rows["ADITYA GROVER"]["collection"] == round(343000 * 210000 / 380000, 2)
+        assert s["collection"] == 343000
+        # each senior's collection = their juniors' collection added up
+        assert v["collection"] == s["collection"] + rows["RISHABH RATHORE"]["collection"] + rows["AMANDIP"]["collection"]
+        assert v["sales"] == s["sales"] + 55000 + 150000
+        assert v["ctc"] == 106000 + s["ctc"] + 26000 + 26000
+        assert g["collection"] == v["collection"] + rows["VISHWAJEET CHAUDHARY"]["collection"]
+        assert g["ctc"] == 89000 + v["ctc"] + 100000
+        assert g["sales"] == v["sales"] + 0  # Mumbai1's KAM has 0 sales on the review sheet
