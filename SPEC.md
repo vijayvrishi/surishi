@@ -316,6 +316,42 @@ with no sales, collection, CTC or expense figures are left out. These rows
 are separate from the HQ sheet, so they do not change the company total. A
 month with only an Employee Review sheet still appears in the P&L month list.
 
+**Organogram and team P&L.** The chairman uploads the organogram from the P&L
+screen ("Upload Organogram", `POST /api/org/upload`): one row per HQ with
+Name of HQ, Name of KAM, ABM/BM, BM/Sr BM, AGM and GM columns (a second
+"AGM" column is read as GM). A manager may sit in one merged cell across
+their team's rows; an empty merged block means nobody at that level (the
+team reports to the next level up) and "Vacant" marks an open post. A sheet
+without merged cells repeats each manager down the rows until the next name.
+The organogram is not month-wise; each upload replaces it (collection
+`org_chart`, upload details in `app_meta` key `org_chart`; `GET /api/org`
+returns it for the "View Organogram" table).
+
+With an organogram, the Employee tab rolls figures up along it:
+- each person is matched to their row in the month's Employee Review sheet:
+  a KAM by HQ first (by name among several rows at one HQ), then by name; a
+  manager by name. Exact names match first, then a first name with initials
+  or the start of the name ("Sunil Y" ~ "Sunil Yadav"), then a near spelling
+  ("Ajay Srivastva" ~ "Ajay Srivastava"). Each review row is used once;
+- a KAM's P&L is their own figures for their HQ;
+- a manager's CTC and expenses are their own plus those of everyone under
+  them (every level down to the KAMs); their sales and collection are those
+  of every HQ under them, taken from the KAMs' rows (a manager's own Sales
+  figure is not counted again). An HQ whose KAM has no figures (or is
+  vacant) takes its sales from the P&L sheet or, failing that, Territory
+  Performance; with no collection figure, sales stands in as income (*);
+- each row shows the person's level, HQ (KAMs) and who they report to, and
+  their team size and HQ count; chips filter by level. Clicking a manager
+  (chairman) opens own vs team CTC and expenses, the team list and each HQ's
+  sales and collection;
+- people on the review sheet who are not on the organogram (e.g. office
+  staff) are listed on their own figures; people on the organogram missing
+  from the review sheet count their own CTC and expenses as 0, and the
+  chairman sees them listed above the table.
+
+HQ rows on the P&L sheet with no KAM, BM/ABM, AGM or GM name take them from
+the organogram, so the BM/ABM Team and AGM Zone tabs group correctly.
+
 Screen (`/pnl`): month chips, company KPI cards (including admin CTC, admin
 expenses and marketing expenses), then HQ / BM-ABM Team /
 State / AGM Zone / Employee tabs, each with a profit/loss bar chart (losses in red) and a
@@ -327,8 +363,8 @@ and Marketing Head can have; on for them unless the chairman turns it off):
 
 | Role | Sees |
 |---|---|
-| Chairman | Everything: company total and every figure at every level; uploads the sheet and downloads the template |
-| CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state, AGM zone and employee (with designation and HQ) — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
+| Chairman | Everything: company total and every figure at every level; uploads the sheet and the organogram, and downloads the template |
+| CEO, General Manager (sales), Marketing Head | The profit/loss amount only (with the KAM, BM/ABM, AGM and GM names), per HQ, BM/ABM team, state, AGM zone and employee (with designation, HQ, level, reports-to and team size; a manager's amount includes their team) — no company total, no margin, and no CTC, expenses, sales, COGS or collection amounts (the API leaves them out; `full: false`) |
 | Everyone else | Nothing — the menu item is hidden and the P&L API returns 403 |
 
 ### 3.9 Employee Review
@@ -505,7 +541,7 @@ Full schema: `backend/openapi.json` / live Swagger at `/docs`.
 | Dashboard/Reports | `GET /api/dashboard`, `GET /api/reports?month=`, `GET /api/reports/pdf?month=`, `GET /api/reports/excel?month=` (Reports + Employee Review features), `GET /api/meta/filters` |
 | Employee Review | `GET /api/reviews`, `POST /api/reviews/upload`, `GET /api/reviews/template`, `GET/PUT /api/reviews/rules`, `POST/DELETE /api/reviews/comments`, `POST /api/reviews/ai`, `GET /api/reviews/me` |
 | Performance | `POST /api/performance/upload`, `GET /api/performance/overview?month=` (the Performance page), `GET /api/performance/months|brands|territories|management|growth` |
-| Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
+| Profit & Loss | chairman: `POST /api/pnl/upload`, `GET /api/pnl/template`, `PUT /api/pnl/overheads`, `POST /api/org/upload`, `GET /api/org`; chairman, CEO, GM, marketing head: `GET /api/pnl?month=`, `GET /api/pnl/months` |
 
 ## 6. Frontend Routes
 

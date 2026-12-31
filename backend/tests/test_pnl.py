@@ -602,7 +602,8 @@ class TestEmployeePnl:
     def test_limited_roles_see_employee_profit_only(self, api, role):
         self.upload_reviews(api, api.add_user("chairman"))
         emp = api.get("/api/pnl?month=2026-09", headers=api.add_user(role)).json()["levels"]["employee"]
-        assert set(emp[0]) == {"name", "designation", "hq", "profit"}
+        assert set(emp[0]) == set(server.PNL_EMPLOYEE_LIMITED_FIELDS)
+        assert {"ctc", "sales", "collection", "expenses"}.isdisjoint(emp[0])
 
     def test_others_refused(self, api):
         assert api.get("/api/pnl", headers=api.add_user("kam")).status_code == 403
