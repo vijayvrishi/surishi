@@ -237,7 +237,7 @@ export default function Reviews() {
 
           <div className="card card-pad" style={{ marginBottom: 14, fontSize: 13.5 }}>
             <b>Low performer</b> = average doctor calls below {t.avg_calls} a day, <b>or</b> average hours below{" "}
-            {t.avg_hours} a day, <b>or</b> sales below their own CTC + expenses, <b>or</b> secondary sales below{" "}
+            {t.avg_hours} a day, <b>or</b> sales below their own CTC + expenses (for a manager, the team&apos;s sales and costs), <b>or</b> secondary sales below{" "}
             {t.achievement}% of territory target (once the month's territory sheet is complete).
             {custom && <> Some designations have their own minimums (set by the chairman on Users &amp; Access).</>}
             <div style={{ marginTop: 6, color: "var(--ink-500)" }}>
@@ -331,8 +331,13 @@ export default function Reviews() {
                             <td style={e.avg_calls != null && e.avg_calls < m.avg_calls ? BAD : undefined}>{num(e.avg_calls)}</td>
                             <td style={e.avg_hours != null && e.avg_hours < m.avg_hours ? BAD : undefined}>{num(e.avg_hours)}</td>
                             <td>{num(e.tp_deviation_pct, "%")}</td>
-                            <td style={lowSales ? BAD : undefined}>{rupees(e.sales)}</td>
-                            <td title={e.cost != null ? `CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)}` : undefined}>{rupees(e.cost)}</td>
+                            <td style={lowSales ? BAD : undefined}
+                                title={e.team_size ? `Team total: sales of the ${e.team_size} people under them` : undefined}>
+                              {rupees(e.sales)}
+                              {e.team_size ? <div style={{ fontSize: 11, color: "var(--ink-500)" }}>team of {e.team_size}</div> : null}
+                            </td>
+                            <td title={e.team_size ? `Own and team CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)} (own ${rupees(e.own_cost)})`
+                                       : e.cost != null ? `CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)}` : undefined}>{rupees(e.cost)}</td>
                           </tr>
                         </Fragment>
                       );

@@ -115,6 +115,8 @@ class TestMatching:
     @pytest.mark.parametrize("org,review,score", [
         ("Amit Verma", "Amit     Verma", 3), ("Sunil Y", "Sunil Yadav", 2), ("Amit", "Amit Kumar", 2),
         ("Ajay Srivastva", "Ajay Srivastava", 1), ("Akash Singh", "Akash Srivastva", 0), ("Ravi", "Kiran", 0),
+        ("S B Mishra", "SATYA BRAT MISHRA", 2), ("G srinivas", "SRINIVASA G", 2), ("Laxmi Prasad", "KUSI LAXMI PRASAD", 2),
+        ("Dnyaneshwar Kalyane", "DNYANESHWAR SHRIRANGRAO KALYANE", 2), ("Vishwajeet Chaoudhury", "VISHWAJEET RAMESHWAR CHAUDHARY", 1), ("Viksa Goswami", "VIKAS GOSWAMI", 1), ("Lokesh", "YELLA LOKESH KUMAR", 1),
     ])
     def test_name_score(self, org, review, score):
         assert server.org_name_score(org, review) == score
@@ -351,3 +353,65 @@ class TestRealSheetShape:
         assert g["collection"] == v["collection"] + rows["VISHWAJEET CHAUDHARY"]["collection"]
         assert g["ctc"] == 89000 + v["ctc"] + 100000
         assert g["sales"] == v["sales"] + 0  # Mumbai1's KAM has 0 sales on the review sheet
+
+
+class TestOrganogramWithNewPeople:
+    """Organogram decides the line; people missing from it are placed by HQ."""
+
+    def test_new_kam_placed_under_hq_managers_and_counted(self):
+        org = server.parse_org_sheet(org_workbook().active)
+        reviews = REVIEWS + [
+            # joined after the organogram: Lucknow (organogram has "Lucknow 1/2")
+            {"name": "VIVEK KUMAR", "designation": "BUSINESS EXECUTIVE", "hq": "Lucknow", "ctc": 18000, "expenses": 5000,
+             "sales": 2000},
+            # an HQ the organogram does not have: line from the P&L sheet
+            {"name": "ABHISHEK DHYANI", "designation": "BUSINESS EXECUTIVE", "hq": "DEHRADUN", "ctc": 19000,
+             "expenses": 6000, "sales": 98000},
+            {"name": "NITIN DIXIT", "designation": "BUSINESS MANAGER", "hq": "MEERUT", "ctc": 62000, "expenses": 30000},
+        ]
+        entries = [{"hq": "DEHRADUN", "kam": "ABHISHEK DHYANI", "team": "NITIN DIXIT", "agm": "VICKY KAPOOR",
+                    "gm": "SATYA BRAT MISHRA"}]
+        rows, placed = server.org_place_missing(org, reviews, entries)
+        assert {p["name"] for p in placed} == {"VIVEK KUMAR", "ABHISHEK DHYANI"}  # Office Person stays out
+        dehradun = next(r for r in rows if r["kam"] == "ABHISHEK DHYANI")
+        # P&L names matched to the organogram's people: Vicky Kapoor, S B Mishra
+        assert (dehradun["abm"], dehradun["agm"], dehradun["gm"]) == ("NITIN DIXIT", "Vicky Kapoor", "S B Mishra")
+        vivek = next(r for r in rows if r["kam"] == "VIVEK KUMAR")
+        assert vivek["bm"] == "Ajay Srivastva" and vivek["agm"] == "Vicky Kapoor"
+
+        out, used, _ = server.org_pnl(rows, reviews, {})
+        out = by_name(out)
+        assert out["NITIN DIXIT"]["reports_to"] == "Vicky Kapoor" and out["NITIN DIXIT"]["sales"] == 98000
+        assert out["Ajay Srivastva"]["sales"] == 500000 + 300000 + 200000 + 2000
+        v = out["Vicky Kapoor"]
+        assert v["sales"] == 500000 + 300000 + 200000 + 2000 + 100000 + 98000
+        assert v["ctc"] == 150000 + 80000 + 30000 + 30000 + 25000 + 50000 + 20000 + 18000 + 19000 + 62000
+        assert out["S B Mishra"]["matched"] is False  # "S B Mishra" ~ no GM row in these reviews
+
+    def test_split_hq_shares_sheet_collection(self):
+        org = [{"hq": "Meerut 1", "kam": "Gaurav", "abm": None, "bm": None, "agm": "Vicky Kapoor", "gm": None},
+               {"hq": "Meerut 2", "kam": "Shivani", "abm": None, "bm": None, "agm": "Vicky Kapoor", "gm": None}]
+        reviews = [{"name": "GAURAV BHARTI", "hq": "MEERUT", "sales": 100000.0, "ctc": 1, "expenses": 1},
+                   {"name": "SHIVANI", "hq": "MEERUT", "sales": 300000.0, "ctc": 1, "expenses": 1}]
+        out, _, _ = server.org_pnl(org, reviews, {"meerut": {"sales": 132000.0, "collection": 200000.0}})
+        out = by_name(out)
+        assert out["Gaurav"]["collection"] == 50000 and out["Shivani"]["collection"] == 150000
+        assert out["Vicky Kapoor"]["collection"] == 200000 and out["Vicky Kapoor"]["sales"] == 400000
+
+
+class TestTeamFiguresAcrossApp:
+    """A manager's sales and cost in Employee Review and Reports are their team's."""
+
+    def test_review_uses_team_figures_and_totals_count_once(self, api):
+        head = api.add_user("chairman")
+        post_file(api, "/api/org/upload", head, org_workbook())
+        seed_reviews(api)
+        data = api.get("/api/reviews?month=2026-12", headers=head).json()
+        emp = {e["name"]: e for e in data["employees"]}
+        v = emp["Vicky Kapoor"]
+        assert v["team_size"] == 6 and v["sales"] == 500000 + 300000 + 200000 + 100000
+        assert v["cost"] == (150000 + 80000 + 50000 + 30000 + 30000 + 25000 + 20000) + (30000 + 20000 + 10000 + 10000 + 5000 + 5000 + 4000)
+        assert "Sales below CTC + expenses" not in v["reasons"]
+        assert v["own_sales"] is None and emp["Gaurav"]["team_size"] is None
+        own_total = sum(r.get("sales") or 0 for r in REVIEWS)
+        assert data["summary"]["total_sales"] == own_total  # juniors' sales not counted twice

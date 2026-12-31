@@ -2578,6 +2578,15 @@ def hq_key(v: Optional[str]) -> str:
     return re.sub(r"[^a-z0-9]+", "", (v or "").lower())
 
 
+def org_same_hq(a: Optional[str], b: Optional[str]) -> bool:
+    """The same HQ written differently: "Kanpur 1" ~ "Kanpur", "Vadodra" ~
+    "VADODARA", "Banglore-1" ~ "BANGALORE1" (letters only, near spelling)."""
+    x, y = letters_key(a), letters_key(b)
+    if not x or not y:
+        return False
+    return x == y or (min(len(x), len(y)) > 4 and difflib.SequenceMatcher(None, x, y).ratio() >= 0.85)
+
+
 def org_name_score(org: str, review: Optional[str]) -> int:
     """3 = same name; 2 = same first name and the rest are initials or the
     start of the review sheet's name ("Sunil Y" ~ "Sunil Yadav", "Amit" ~
@@ -2593,15 +2602,26 @@ def org_name_score(org: str, review: Optional[str]) -> int:
     # "S B Mishra" ~ "Satya Brat Mishra", "G srinivas" ~ "Srinivasa G",
     # "Laxmi Prasad" ~ "Kusi Laxmi Prasad"
     if len(a) > 1:
-        rest = list(b)
+        rest, fuzzy = list(b), False
         for x in a:
-            hit = next((t for t in rest if (t == x if len(x) == 1 else t.startswith(x) or x.startswith(t) and len(t) > 2)), None)
+            hit = next((t for t in rest if (t[0] == x if len(x) == 1 else
+                                             t == x[0] if len(t) == 1 else
+                                             t.startswith(x) or (x.startswith(t) and len(t) > 2))), None)
+            if hit is None and len(x) > 3:  # a part spelt a little differently: "Chaoudhury" ~ "Chaudhary"
+                hit = next((t for t in rest if len(t) > 3
+                            and difflib.SequenceMatcher(None, x, t).ratio() >= 0.8), None)
+                fuzzy = fuzzy or hit is not None
             if hit is None:
                 break
             rest.remove(hit)
         else:
             if any(len(x) > 2 for x in a):
-                return 2
+                return 1 if fuzzy else 2
+    if len(a) == 1 and len(a[0]) > 3:
+        # "Lokesh" ~ "Yella Lokesh Kumar", "Dharam" ~ "Dharamchand Birla", "Abhijeet" ~ "Abhijit Kumar Singh"
+        if any(t.startswith(a[0]) for t in b) or any(
+                len(t) > 3 and difflib.SequenceMatcher(None, a[0], t).ratio() >= 0.8 for t in b):
+            return 1
     # Spelt a little differently in the two sheets: "Ajay Srivastva" ~ "Ajay Srivastava"
     ratio = difflib.SequenceMatcher(None, letters_key(org), letters_key(review)).ratio()
     if ratio >= 0.9 or (a[0] == b[0] and len(a) > 1 and len(b) > 1 and ratio >= 0.8):
@@ -2643,8 +2663,7 @@ def org_match_reviews(org_rows: List[dict], reviews: List[dict]) -> dict:
         cands = [i for i in by_hq.get(hq_key(hq), []) if i not in used]
         loose = not cands
         if loose:  # "Lucknow 1" on one sheet, "Lucknow" on the other: names must agree too
-            cands = [i for i, r in enumerate(reviews)
-                     if i not in used and letters_key(r.get("hq")) and letters_key(r.get("hq")) == letters_key(hq)]
+            cands = [i for i, r in enumerate(reviews) if i not in used and org_same_hq(r.get("hq"), hq)]
         scored = sorted(((org_name_score(name, reviews[i].get("name")), i) for i in cands), key=lambda t: -t[0])
         if scored and (scored[0][0] > 0 or (len(scored) == 1 and not loose)):
             match[pid] = scored[0][1]
@@ -2683,10 +2702,27 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
         kam_pid = None if is_vacant(kam) else org_person_id("kam", kam, row.get("hq"))
         rev = reviews[match[kam_pid]] if kam_pid in match else {}
         units.append({"hq": row.get("hq"), "kam": kam, "key": hq_key(row.get("hq")),
-                      "sales": rev.get("sales"), "collection": rev.get("collection")})
+                      "review_hq": rev.get("hq"), "sales": rev.get("sales"), "collection": rev.get("collection")})
+    # Group KAMs by the HQ as the P&L sheet names it, so each HQ's figures
+    # count once: a KAM's own Employee Review HQ first (the sheets use the same
+    # names), else the organogram's HQ matched to it ("Meerut 1", "Meerut 2"
+    # and "Meerut-3" share the sheet's one "MEERUT")
+    own_keys = {u["key"] for u in units}  # an HQ named the same on both sheets keeps its own figure
+    fb_keys = [k for k in hq_fallback]
+
+    def sheet_key(u):
+        for name in (u["review_hq"], u["hq"]):
+            k = hq_key(name)
+            if k in hq_fallback:
+                return k
+            cands = [f for f in fb_keys if org_same_hq(f, name) and f not in own_keys]
+            if len(cands) == 1:
+                return cands[0]
+        return hq_key(u["review_hq"] or u["hq"])
+
     by_hq = {}
     for u in units:
-        by_hq.setdefault(u["key"], []).append(u)
+        by_hq.setdefault(sheet_key(u), []).append(u)
     for key, group in by_hq.items():
         fb = hq_fallback.get(key) or {}
         if all(u["sales"] is None for u in group) and fb.get("sales") is not None:
@@ -2746,7 +2782,8 @@ def org_pnl(org_rows: List[dict], reviews: List[dict], hq_fallback: Optional[dic
                **pnl_figures(ctc, exp, sales, collection),
                "own_ctc": round(own_ctc, 2), "own_expenses": round(own_exp, 2),
                "income_from_sales": any(h["income_from_sales"] for h in p["hqs"]),
-               "matched": rev is not None, "in_org": True}
+               "matched": rev is not None, "in_org": True,
+               "review_key": review_key(rev) if rev else None}
         if p["level"] != "kam":
             row["hq"] = None
             row["team"] = team
@@ -2805,6 +2842,75 @@ def org_rows_from_pnl(entries: List[dict], reviews: Optional[List[dict]] = None)
         for k in kams or [None]:  # an HQ with no KAM still carries its sales
             rows.append({"hq": hq, "kam": k or "Vacant", "abm": team, "bm": None, "agm": agm, "gm": gm})
     return rows
+
+
+def org_place_missing(org_rows: List[dict], reviews: List[dict], entries: List[dict]):
+    """Put people on the Employee Review sheet who are not on the organogram
+    (e.g. KAMs who joined after it was made) into the line, so their seniors'
+    totals include them -> (rows, placed). Someone at an HQ on the organogram
+    goes under that HQ's managers there; at an HQ the organogram does not
+    have, under the managers the P&L sheet names for it (matched to the
+    organogram's managers by name where they are the same people). Office
+    staff, vacant posts and people at no known HQ stay out."""
+    designation = {name_key(r.get("name")): (r.get("designation") or "").upper() for r in reviews}
+
+    def office(n):
+        d = designation.get(name_key(n), "")
+        return "KEY ACCOUNT" not in d and any(re.search(rf"\b{w}", d) for w in ORG_NON_FIELD_WORDS)
+
+    used = set(org_match_reviews(org_rows, reviews).values())
+    by_key, by_letters = {}, {}
+    for r in org_rows:
+        by_key.setdefault(hq_key(r.get("hq")), r)
+        by_letters.setdefault(letters_key(r.get("hq")), r)
+    pnl_by_letters = {letters_key(e.get("hq")): e for e in entries if org_name(e.get("hq"))}
+    org_mgrs = []
+    for r in org_rows:
+        for lvl in ORG_MANAGER_LEVELS:
+            n = r.get(lvl)
+            if not is_vacant(n) and (lvl, n) not in org_mgrs:
+                org_mgrs.append((lvl, n))
+
+    def org_manager(n):
+        best = max(((org_name_score(m, n), -i, lvl, m) for i, (lvl, m) in enumerate(org_mgrs)), default=None)
+        return (best[2], best[3]) if best and best[0] >= 1 else None
+
+    pending = [r for i, r in enumerate(reviews)
+               if i not in used and not is_vacant(r.get("name")) and org_name(r.get("hq"))
+               and org_is_field_kam(r.get("designation"))]
+    # HQs the organogram does not have: the P&L sheet's managers for them
+    pnl_lines, new_managers = {}, set()
+    def org_base(hq):
+        return by_key.get(hq_key(hq)) or next((r for r in org_rows if org_same_hq(r.get("hq"), hq)), None)
+
+    for r in pending:
+        lk = letters_key(r["hq"])
+        if org_base(r["hq"]) or lk in pnl_lines or lk not in pnl_by_letters:
+            continue
+        e = pnl_by_letters[lk]
+        line = {lvl: None for lvl in ORG_MANAGER_LEVELS}
+        for col, default in (("team", "abm"), ("agm", "agm"), ("gm", "gm")):
+            n = org_name(e.get(col))
+            if not n or office(n):
+                continue
+            lvl, name = org_manager(n) or (default, n)
+            if line[lvl] is None and name not in line.values():
+                line[lvl] = name
+        pnl_lines[lk] = line
+        new_managers |= {name_key(v) for v in line.values() if v}
+    extra, placed = [], []
+    for r in pending:
+        if name_key(r["name"]) in new_managers:
+            continue  # placed as a manager above
+        base = org_base(r["hq"])
+        line = {lvl: base.get(lvl) for lvl in ORG_MANAGER_LEVELS} if base else pnl_lines.get(letters_key(r["hq"]))
+        if line is None:
+            continue
+        extra.append({"hq": r["hq"], "kam": r["name"], **line})
+        placed.append({"name": r["name"], "hq": r["hq"], "designation": r.get("designation"),
+                       "under": next((line[lvl] for lvl in ORG_MANAGER_LEVELS if not is_vacant(line.get(lvl))), None),
+                       "from": "organogram" if base else "pnl_sheet"})
+    return org_rows + extra, placed
 
 
 def org_hierarchy_by_hq(org_rows: List[dict]) -> dict:
@@ -3023,9 +3129,12 @@ async def pnl_employee_rows(month: str, entries: List[dict], org_rows: List[dict
     if source == "pnl_sheet":
         meta = {}
     info = {"source": source, "uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
-            "hq_count": len(org_rows), "unmatched": [], "review_rows": len(reviews)}
+            "hq_count": len({hq_key(r.get("hq")) for r in org_rows}), "unmatched": [], "placed": [],
+            "review_rows": len(reviews)}
     if not reviews:
         return [], info
+    if source == "organogram":
+        org_rows, info["placed"] = org_place_missing(org_rows, reviews, entries)
     fallback = {}
     for e in entries:
         k = hq_key(e.get("hq"))
@@ -3742,8 +3851,29 @@ def match_territory(e: dict, idx: dict) -> Optional[dict]:
     return same[0] if len(same) == 1 else None
 
 
+async def team_rollups(month: str) -> dict:
+    """Each manager's team figures for a month, the same as in P&L: their
+    sales are the total of their juniors' sales, their CTC and expenses their
+    own plus all their juniors' (reporting line from the organogram, else the
+    P&L sheet). Keyed by Employee Review key."""
+    entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000)
+    org_rows = await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000)
+    if not entries and not org_rows:
+        return {}
+    rows, _ = await pnl_employee_rows(month, entries, org_rows)
+    return {r["review_key"]: r for r in rows if r.get("review_key") and r.get("team_size")}
+
+
+def apply_team(d: dict, team: Optional[dict]) -> dict:
+    """A manager's review row with their team's sales, CTC and expenses."""
+    if not team:
+        return d
+    return {**d, "sales": team.get("sales"), "ctc": team.get("ctc"), "expenses": team.get("expenses")}
+
+
 async def review_rows(month: Optional[str], rules: Optional[dict] = None) -> List[dict]:
-    """Every employee's review for a month, with their territory target."""
+    """Every employee's review for a month, with their territory target. A
+    manager's sales and cost are their team's (see team_rollups)."""
     if not month:
         return []
     rules = rules or await get_review_rules()
@@ -3754,14 +3884,22 @@ async def review_rows(month: Optional[str], rules: Optional[dict] = None) -> Lis
     notes = await meeting_notes_for_month(month)
     followups = {d["key"]: d.get("followups") for d in await db.review_ai.find(
         {"month": month}, {"_id": 0, "key": 1, "followups": 1}).to_list(5000)}
+    teams = await team_rollups(month)
     rows = []
     for d in docs:
         t = match_territory(d, idx)
         perf = {"target": t.get("target"), "sales": t.get("sales_total"), "achievement_pct": t.get("achievement_pct"),
                 "week": week + 1 if week is not None else None, "complete": week == 3,
                 "region": t.get("region")} if t else None
-        rows.append(review_metrics(d, rules, perf, meeting_score(notes.get(name_key(d.get("name"))),
-                                                                 followups.get(review_key(d)))))
+        team = teams.get(review_key(d))
+        row = review_metrics(apply_team(d, team), rules, perf, meeting_score(notes.get(name_key(d.get("name"))),
+                                                                             followups.get(review_key(d))))
+        own = review_metrics(d, rules)
+        # Company and group totals add each person once, on their own figures
+        row["own_sales"], row["own_cost"] = own["sales"], own["cost"]
+        row["team_size"] = team.get("team_size") if team else None
+        row["team_level"] = team.get("level") if team else None
+        rows.append(row)
     return rows
 
 
@@ -4078,7 +4216,7 @@ async def set_review_ai_status(month: str, kind: str, **fields) -> None:
 def review_facts(e: dict) -> dict:
     keep = ("key", "name", "designation", "hq", "region", "score", "score_parts", "rank", "avg_calls",
             "avg_hours", "tp_deviation_pct", "sales", "cost", "target", "secondary_sales", "achievement_pct",
-            "minimums", "low_performer", "reasons", "low_streak")
+            "minimums", "low_performer", "reasons", "low_streak", "team_size")
     out = {k: e.get(k) for k in keep}
     out["history"] = [{"month": h["month"], "score": h["score"], "low": h["low_performer"]}
                       for h in e.get("history") or []]
@@ -4216,7 +4354,7 @@ async def my_review(month: Optional[str] = None, user: dict = Depends(require_fe
     keep = ("name", "designation", "hq", "region", "month", "score", "grade", "score_parts", "avg_calls",
             "avg_hours", "calls", "hours", "days_present", "tp_deviated_days", "tp_deviation_pct",
             "sales", "cost", "target", "secondary_sales", "achievement_pct", "perf_week", "perf_complete",
-            "minimums", "low_performer", "reasons", "history", "low_streak")
+            "minimums", "low_performer", "reasons", "history", "low_streak", "team_size")
     rank = me.get("rank") or {}
     return {"matched": True, "months": mine_months, "month": month,
             "employee": {**{k: me.get(k) for k in keep},
@@ -4249,7 +4387,7 @@ async def review_month(month: Optional[str], user: dict, history: bool = True) -
         "target": sum(1 for x in employees if any(r.startswith("Target achievement") for r in x["reasons"])),
     }
     scores = [x["score"] for x in employees if x["score"] is not None]
-    sales = [x["sales"] for x in employees if x["sales"] is not None]
+    sales = [x.get("own_sales", x["sales"]) for x in employees if x.get("own_sales", x["sales"]) is not None]
     return {
         "month": month, "months": months, "employees": employees,
         "thresholds": {**rules["default"]},
@@ -4379,14 +4517,17 @@ def review_group_row(name: str, emps: List[dict], show_money: bool) -> dict:
     def mean(field):
         vals = [e[field] for e in emps if e[field] is not None]
         return round(sum(vals) / len(vals), 1) if vals else None
-    paired = [e for e in emps if e["sales"] is not None and e["cost"] is not None]
-    sales = sum(e["sales"] for e in paired)
-    cost = sum(e["cost"] for e in paired)
+    # Each person once, on their own figures: a manager's team figures would count their juniors twice
+    def own(e, f):
+        return e.get("own_" + f, e[f])
+    paired = [e for e in emps if own(e, "sales") is not None and own(e, "cost") is not None]
+    sales = sum(own(e, "sales") for e in paired)
+    cost = sum(own(e, "cost") for e in paired)
     return {
         "name": name, "employees": len(emps),
         "low_performers": sum(1 for e in emps if e["low_performer"]),
-        "sales": round(sum(e["sales"] for e in emps if e["sales"] is not None), 2) if show_money else None,
-        "cost": round(sum(e["cost"] for e in emps if e["cost"] is not None), 2) if show_money else None,
+        "sales": round(sum(own(e, "sales") for e in emps if own(e, "sales") is not None), 2) if show_money else None,
+        "cost": round(sum(own(e, "cost") for e in emps if own(e, "cost") is not None), 2) if show_money else None,
         "sales_to_cost_pct": round(sales / cost * 100, 1) if cost else None,
         "avg_calls": mean("avg_calls"), "avg_hours": mean("avg_hours"),
         "avg_tp_deviation_pct": mean("tp_deviation_pct"),
@@ -4424,7 +4565,10 @@ async def build_report(month: Optional[str], user: dict) -> dict:
 
     pnl = None
     if month and await has_feature(user, "pnl"):
-        rows = pnl_employees(await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000))
+        # Same as the P&L page: a manager's figures are their team's
+        rows, _ = await pnl_employee_rows(
+            month, await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000),
+            await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000))
         if not chairman:
             rows = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in rows]
         pnl = {"full": chairman, "employees": len(rows),

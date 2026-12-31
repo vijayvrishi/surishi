@@ -344,10 +344,25 @@ With an organogram, the Employee tab rolls figures up along it:
   their team size and HQ count; chips filter by level. Clicking a manager
   (chairman) opens own vs team CTC and expenses, the team list and each HQ's
   sales and collection;
-- people on the review sheet who are not on the organogram (e.g. office
-  staff) are listed on their own figures; people on the organogram missing
-  from the review sheet count their own CTC and expenses as 0, and the
-  chairman sees them listed above the table.
+- the organogram decides the whole line. Field staff on the review sheet
+  who are not on it (joined since) go under their HQ's managers on the
+  organogram, or, for an HQ it does not have, under the P&L sheet's managers
+  for that HQ (matched to the organogram's people by name); the chairman sees
+  who was placed this way. Office staff are listed on their own figures;
+  people on the organogram missing from the review sheet count their own
+  CTC and expenses as 0, and the chairman sees them listed above the table;
+- names are matched across the sheets allowing for initials ("S B Mishra"),
+  reordered or shortened names and near spellings; HQs written differently
+  ("Meerut 1", "Meerut 2" vs "MEERUT"; "Vadodra" vs "VADODARA") share the
+  P&L sheet's one figure.
+
+**Across the app.** The same team figures are used wherever a manager's
+sales and cost appear: in Employee Review (the "sales below CTC + expenses"
+check and the sales-vs-cost score use the team's sales against the team's
+CTC + expenses, shown as "team of N"), My Scorecard, the AI review notes,
+the dashboard's low performers and the report's Employee P&L. Company,
+HQ-wise and designation-wise totals still add each person once, on their
+own figures, so juniors' sales are not counted twice.
 
 HQ rows on the P&L sheet with no KAM, BM/ABM, AGM or GM name take them from
 the organogram, so the BM/ABM Team and AGM Zone tabs group correctly.
