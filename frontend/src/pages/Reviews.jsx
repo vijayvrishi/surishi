@@ -336,8 +336,8 @@ export default function Reviews() {
                               {rupees(e.sales)}
                               {e.team_size ? <div style={{ fontSize: 11, color: "var(--ink-500)" }}>team of {e.team_size}</div> : null}
                             </td>
-                            <td title={e.team_size ? `Own and team CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)} (own ${rupees(e.own_cost)})`
-                                       : e.cost != null ? `CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)}` : undefined}>{rupees(e.cost)}</td>
+                            <td title={e.cost == null ? undefined : e.team_size ? `Own and team CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)} (own ${rupees(e.own_cost)})`
+                                       : `CTC ${rupees(e.ctc)} + expenses ${rupees(e.expenses)}`}>{e.cost == null ? "" : rupees(e.cost)}</td>
                           </tr>
                         </Fragment>
                       );

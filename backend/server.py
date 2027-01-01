@@ -2582,12 +2582,12 @@ PNL_LIMITED_ROLES = {"ceo", "general_manager", "marketing_head"}
 # People named on each HQ row: KAM, BM/ABM (team), AGM and General Manager,
 # plus the HQ's state and AGM zone
 PNL_NAME_FIELDS = ("kam", "team", "agm", "gm", "state", "zone")
-PNL_LIMITED_FIELDS = ("name", "hq_count", "profit") + PNL_NAME_FIELDS
+PNL_LIMITED_FIELDS = ("name", "hq_count") + PNL_NAME_FIELDS
 PNL_LEVELS = ["hq", "team", "state", "zone"]
 PNL_LEVEL_LABELS = {"hq": "HQ", "team": "BM / ABM Team", "state": "State", "zone": "AGM Zone",
                     "employee": "Employee"}
 # What the CEO / GM / marketing head see of an employee's P&L
-PNL_EMPLOYEE_LIMITED_FIELDS = ("name", "designation", "hq", "profit", "level", "reports_to", "team_size",
+PNL_EMPLOYEE_LIMITED_FIELDS = ("name", "designation", "hq", "level", "reports_to", "team_size",
                                "hq_count", "in_org")
 PNL_AMOUNTS = ("ctc", "expenses", "sales", "collection")
 # Company-level overheads, added to the company total's expenditure only
@@ -3464,8 +3464,9 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
     employees, org_info = await pnl_employee_rows(month, entries, org_rows) if month else ([], None)
     if full:
         base["org"] = org_info
-    if not full:
-        employees = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in employees]
+    if not full:  # profit and the figures behind it are the chairman's only: names, blank figures
+        employees = sorted(({k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in employees),
+                           key=lambda r: (r.get("name") or "").lower())
     if not entries and not (full and overheads):
         return {**base, "company": None, "levels": {**{lvl: [] for lvl in PNL_LEVELS}, "employee": employees},
                 "sales_from_territory": []}
@@ -3495,7 +3496,8 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
     levels = {lvl: pnl_rollup(entries, lvl) for lvl in PNL_LEVELS}
     if not full:
         return {**base, "company": None, "sales_from_territory": [],
-                "levels": {**{lvl: [{k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows]
+                "levels": {**{lvl: sorted(({k: r[k] for k in PNL_LIMITED_FIELDS if k in r} for r in rows),
+                                          key=lambda r: (r.get("name") or "").lower())
                               for lvl, rows in levels.items()}, "employee": employees}}
     company = pnl_company(entries, overheads)
     return {**base, "company": company,
@@ -4940,9 +4942,9 @@ async def set_review_ai_status(month: str, kind: str, **fields) -> None:
 
 def review_facts(e: dict) -> dict:
     keep = ("key", "name", "designation", "hq", "region", "score", "score_parts", "rank", "avg_calls",
-            "avg_hours", "tp_deviation_pct", "sales", "cost", "target", "secondary_sales", "achievement_pct",
+            "avg_hours", "tp_deviation_pct", "sales", "target", "secondary_sales", "achievement_pct",
             "minimums", "low_performer", "reasons", "low_streak", "team_size")
-    out = {k: e.get(k) for k in keep}
+    out = {k: e.get(k) for k in keep}  # no CTC / cost: the notes are read by more than the chairman
     out["history"] = [{"month": h["month"], "score": h["score"], "low": h["low_performer"]}
                       for h in e.get("history") or []]
     return out
@@ -5081,12 +5083,26 @@ async def my_review(month: Optional[str] = None, user: dict = Depends(require_fe
             "sales", "cost", "target", "secondary_sales", "achievement_pct", "perf_week", "perf_complete",
             "minimums", "low_performer", "reasons", "history", "low_streak", "team_size")
     rank = me.get("rank") or {}
+    if user.get("role") != "chairman":
+        hide_cost(me)
     return {"matched": True, "months": mine_months, "month": month,
             "employee": {**{k: me.get(k) for k in keep},
                          "rank": {"designation": rank.get("designation"), "hq": rank.get("hq")}},
             "score_weights": rules["weights"], "score_labels": REVIEW_SCORE_LABELS,
             "remarks": [{k: c.get(k) for k in ("remark", "plan", "author", "author_role", "created_at")}
                         for c in comments]}
+
+
+COST_FIELDS = ("ctc", "expenses", "cost", "own_cost", "own_ctc", "own_expenses")
+
+
+def hide_cost(e: dict) -> dict:
+    """CTC, expenses and cost (what profit is worked out from) are the
+    chairman's only: blank for everyone else."""
+    for k in COST_FIELDS:
+        if k in e:
+            e[k] = None
+    return e
 
 
 async def review_month(month: Optional[str], user: dict, history: bool = True) -> dict:
@@ -5113,6 +5129,9 @@ async def review_month(month: Optional[str], user: dict, history: bool = True) -
     }
     scores = [x["score"] for x in employees if x["score"] is not None]
     sales = [x.get("own_sales", x["sales"]) for x in employees if x.get("own_sales", x["sales"]) is not None]
+    if user.get("role") != "chairman":
+        for x in employees:
+            hide_cost(x)
     return {
         "month": month, "months": months, "employees": employees,
         "thresholds": {**rules["default"]},
@@ -5263,7 +5282,7 @@ def review_group_row(name: str, emps: List[dict], show_money: bool, team: bool =
         "low_performers": sum(1 for e in emps if e["low_performer"]),
         "sales": round(sum(own(e, "sales") for e in emps if own(e, "sales") is not None), 2) if show_money else None,
         "cost": round(sum(own(e, "cost") for e in emps if own(e, "cost") is not None), 2) if show_money else None,
-        "sales_to_cost_pct": round(sales / cost * 100, 1) if cost else None,
+        "sales_to_cost_pct": round(sales / cost * 100, 1) if cost and show_money else None,
         "avg_calls": mean("avg_calls"), "avg_hours": mean("avg_hours"),
         "avg_tp_deviation_pct": mean("tp_deviation_pct"),
     }
@@ -5299,8 +5318,8 @@ async def build_report(month: Optional[str], user: dict) -> dict:
                                                           "avg_tp_deviation_pct")}})
 
     pnl = None
-    if month and await has_feature(user, "pnl"):
-        # Same as the P&L page: a manager's figures are their team's
+    if month and chairman and await has_feature(user, "pnl"):
+        # Same as the P&L page: a manager's figures are their team's; profit is the chairman's only
         rows, _ = await pnl_employee_rows(
             month, await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000),
             await org_rows_for(month, with_seq=False))
@@ -5337,7 +5356,7 @@ async def build_report(month: Optional[str], user: dict) -> dict:
                                                  "tp_deviation_pct", "reasons")},
                             "team_size": e.get("team_size"),
                             "sales_to_cost_pct": round(e["sales"] / e["cost"] * 100, 1)
-                            if e["sales"] is not None and e["cost"] else None,
+                            if chairman and e["sales"] is not None and e["cost"] else None,
                             "sales": e["sales"] if chairman else None, "cost": e["cost"] if chairman else None}
                            for e in emps if e["low_performer"]],
         "trend": trend, "pnl": pnl, "meetings": meetings,
