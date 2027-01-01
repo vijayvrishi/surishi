@@ -64,11 +64,23 @@ export function UploadModal({ endpoint, title, hint, onClose, onDone, accept = "
                 : `${result.replaced_count} prior sheet task(s) removed.`}
             </div>
           )}
+          {result.applied?.length > 0 && (
+            <div style={{ marginTop: 8, color: "var(--ink-700)" }}>
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                {result.applied.map((a, i) => (
+                  <li key={i}>
+                    <b>{a.new}</b> {a.kind === "left" ? "" : `in place of ${a.was || "—"}`} · {result.level_labels?.[a.level] || a.level}
+                    {a.hqs?.length ? ` · ${a.hqs.length > 3 ? `${a.hqs.slice(0, 3).join(", ")} +${a.hqs.length - 3}` : a.hqs.join(", ")}` : ""} · from {a.month}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {result.skipped?.length > 0 && (
             <div style={{ marginTop: 8, color: "var(--warn)" }}>
               {result.skipped.length} row(s) skipped:
               <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                {result.skipped.slice(0, 10).map((s, i) => <li key={i}>Row {s.row}: {s.reason}</li>)}
+                {result.skipped.slice(0, 20).map((s, i) => <li key={i}>{s.row != null ? `Row ${s.row}` : `${s.name}${s.hq ? ` (${s.hq})` : ""}`}: {s.reason}</li>)}
               </ul>
             </div>
           )}

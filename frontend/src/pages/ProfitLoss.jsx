@@ -58,6 +58,7 @@ export default function ProfitLoss() {
   const [showUpload, setShowUpload] = useState(false);
   const [showOverheads, setShowOverheads] = useState(false);
   const [showOrgUpload, setShowOrgUpload] = useState(false);
+  const [showChanges, setShowChanges] = useState(false);
   const [showOrg, setShowOrg] = useState(false);
   const [person, setPerson] = useState(null);
 
@@ -97,6 +98,7 @@ export default function ProfitLoss() {
             <>
               <button className="btn btn-outline btn-sm" onClick={downloadTemplate}>Download Template</button>
               <button className="btn btn-outline btn-sm" onClick={() => setShowOrgUpload(true)}>Upload Organogram</button>
+              <button className="btn btn-outline btn-sm" onClick={() => setShowChanges(true)}>Upload Staff Changes</button>
               <button className="btn btn-gold btn-sm" onClick={() => setShowUpload(true)}>Upload P&amp;L Sheet</button>
             </>
           )}
@@ -165,6 +167,16 @@ export default function ProfitLoss() {
           title="Upload Organogram"
           hint="Excel (.xlsx) with one row per HQ: Name of HQ, Name of KAM, ABM/BM, BM/Sr BM, AGM and GM (a second “AGM” column is read as GM). A manager can sit in one merged cell across their team's rows; an empty merged cell means nobody at that level, and “Vacant” marks an open post. In Employee-wise P&L each manager then carries their own CTC and expenses plus those of everyone under them, against the sales and collection of every HQ under them. Re-uploading replaces the organogram."
           onClose={() => setShowOrgUpload(false)}
+          onDone={() => load(month)}
+        />
+      )}
+
+      {showChanges && (
+        <UploadModal
+          endpoint="/org/changes"
+          title="Upload Staff Changes (salary sheet)"
+          hint="The salary sheet with new joiners and replacements: Employee Name, HQ, Designation (KAM / BE, ABM, BM, Sr BM, AGM, GM) and a Type or Remarks column (New, Replacement, Left) or a column naming whom they replace (“Replacement of Rohit” in remarks also works). Only the person in each post changes: HQs, posts and who reports to whom stay as on the organogram. A new ABM / BM in a vacant post takes that post's HQs. Changes count from the sheet's month (from the sheet or file name, e.g. “Jan 2027”); earlier months keep the people they had. Without a Type or Replaces column, every row is compared with the organogram."
+          onClose={() => setShowChanges(false)}
           onDone={() => load(month)}
         />
       )}
@@ -575,6 +587,26 @@ function OrgChartModal({ onClose }) {
   return (
     <Modal title="Organogram" onClose={onClose} width={1000}>
       {org === null ? <Loader /> : org.rows.length === 0 ? <EmptyState text="No organogram uploaded yet." /> : (
+        <>
+        {org.changes?.length > 0 && (
+          <div style={{ marginBottom: 14 }}>
+            <h3 style={{ margin: "0 0 6px" }}>Staff changes</h3>
+            <table className="data-table">
+              <thead><tr><th>From</th><th>Post</th><th>New</th><th>In place of</th><th>HQs</th></tr></thead>
+              <tbody>
+                {org.changes.map((c) => (
+                  <tr key={c.id}>
+                    <td>{c.month}</td>
+                    <td>{org.level_labels[c.level] || c.level}</td>
+                    <td style={{ fontWeight: 600 }}>{c.new}</td>
+                    <td>{c.was || "—"}</td>
+                    <td style={{ fontSize: 12 }}>{(c.hqs || []).join(", ")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         <div className="scroll-x">
           <table className="data-table">
             <thead>
@@ -595,6 +627,7 @@ function OrgChartModal({ onClose }) {
             </tbody>
           </table>
         </div>
+        </>
       )}
     </Modal>
   );

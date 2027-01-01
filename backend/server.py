@@ -3460,7 +3460,7 @@ async def pnl_report(month: Optional[str] = None, user: dict = Depends(require_p
             "overhead_labels": PNL_OVERHEAD_LABELS, "full": full}
     entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000) if month else []
     overheads = await db.pnl_overheads.find_one({"month": month}, {"_id": 0}) if month else None
-    org_rows = await db.org_chart.find({}, {"_id": 0}).sort("seq", 1).to_list(5000)
+    org_rows = await org_rows_for(month)
     employees, org_info = await pnl_employee_rows(month, entries, org_rows) if month else ([], None)
     if full:
         base["org"] = org_info
@@ -3563,6 +3563,7 @@ async def upload_org_chart(file: UploadFile = File(...), user: dict = Depends(re
     now = datetime.now(timezone.utc).isoformat()
     await db.org_chart.delete_many({})
     await db.org_chart.insert_many([{**r, "seq": i} for i, r in enumerate(rows)])
+    await db.org_changes.delete_many({})  # a new organogram already has everyone in place
     await db.app_meta.update_one({"key": "org_chart"}, {"$set": {"key": "org_chart", "uploaded_at": now,
                                                                 "filename": file.filename,
                                                                 "uploaded_by": user.get("name")}}, upsert=True)
@@ -3579,12 +3580,322 @@ async def upload_org_chart(file: UploadFile = File(...), user: dict = Depends(re
             "level_labels": ORG_LEVEL_LABELS, "filename": file.filename}
 
 
+# ---------- Staff changes: new joiners and replacements in the organogram ----------
+# The salary sheet says who joined or replaced whom at an HQ (KAM) or in an
+# ABM / BM / Sr BM / AGM / GM post. Only the person changes: the HQs, posts and
+# reporting line stay as on the organogram. Each change is kept with its month,
+# so earlier months still show who held the post then (org_rows_for).
+ORG_CHANGE_LEFT_WORDS = ("left", "resign", "exit", "terminat", "abscond", "relieved", "quit")
+
+
+def org_change_field(header) -> Optional[str]:
+    """name | hq | designation | replaces | kind | doj | month | None"""
+    if header is None or isinstance(header, (datetime, date, int, float)):
+        return None
+    s = re.sub(r"\s+", " ", re.sub(r"[^a-z/ ]+", " ", str(header).lower())).strip()
+    if not s:
+        return None
+    if s in ("month", "period", "salary month"):
+        return "month"
+    if any(w in s for w in ("replac", "in place", "against", "vacated", "old employee", "previous", "earlier")):
+        return "replaces"
+    if any(w in s for w in ("joining", "doj", "date of join", "joined on")) and "type" not in s:
+        return "doj"
+    if any(w in s for w in ("type", "status", "remark", "addition", "category", "change", "new/")):
+        return "kind"
+    if any(w in s for w in ("designation", "desig", "post", "position", "grade", "level", "cadre")):
+        return "designation"
+    if s.startswith("hq") or " hq" in f" {s}" or "h q" in s or "headquarter" in s or "territory" in s \
+            or "posting" in s or "station" in s:
+        return "hq"
+    if "name" in s or s in ("employee", "emp", "new employee", "new joinee", "joinee"):
+        return "name"
+    return None
+
+
+def org_level_of(designation) -> Optional[str]:
+    """The organogram level of a designation: kam, abm, bm, agm, gm, or "bm?"
+    for a plain BM (it sits in either the ABM / BM or the BM / Sr BM column)."""
+    s = " " + re.sub(r"\s+", " ", re.sub(r"[^a-z]+", " ", str(designation or "").lower())).strip() + " "
+    if not s.strip():
+        return None
+    if " agm " in s or "assistant general manager" in s or "asst general manager" in s or " dgm " in s:
+        return "agm"
+    if " gm " in s or "general manager" in s:
+        return "gm"
+    if " abm " in s or "area business manager" in s or "area manager" in s or "assistant business manager" in s \
+            or "asst business manager" in s:
+        return "abm"
+    if re.search(r" (sr|senior|sbm|rbm|zbm|regional)( |$)", s) and ("bm" in s or "business manager" in s) \
+            or " sbm " in s or " rbm " in s:
+        return "bm"
+    if " bm " in s or "business manager" in s:
+        return "bm?"
+    if any(w in s for w in (" kam ", " be ", " mr ", " tm ", " so ", " pso ", " mso ", "executive", "key account",
+                            "territory manager", "representative", "medical rep")):
+        return "kam"
+    return None
+
+
+def org_change_kind(text) -> Optional[str]:
+    t = (clean_str(text) or "").lower()
+    if not t:
+        return None
+    if any(w in t for w in ORG_CHANGE_LEFT_WORDS):
+        return "left"
+    if "replac" in t or "in place" in t or "against" in t:
+        return "replacement"
+    if any(w in t for w in ("new", "addition", "join", "fresh", "appoint")):
+        return "new"
+    if any(w in t for w in ("promot", "transfer")):
+        return "replacement"
+    return None
+
+
+def parse_org_changes_sheet(ws, default_month: Optional[str]):
+    """Rows of a salary / staff-changes sheet -> ([{month, name, hq, level,
+    designation, replaces, kind, doj}], has_markers). has_markers: the sheet
+    says which rows are changes (a type / remarks or replaces column);
+    without one, every row is compared with the organogram."""
+    rows = list(ws.iter_rows(values_only=True))
+    head_i, cmap = None, {}
+    for i, r in enumerate(rows[:20]):
+        m = {}
+        for j, c in enumerate(r or ()):
+            f = org_change_field(c)
+            if f and f not in m:
+                m[f] = j
+        if "name" in m and ("hq" in m or "designation" in m):
+            head_i, cmap = i, m
+            break
+    if head_i is None:
+        return [], False
+    has_markers = "kind" in cmap or "replaces" in cmap
+    out = []
+    for r in rows[head_i + 1:]:
+        def g(f):
+            j = cmap.get(f)
+            return r[j] if r and j is not None and j < len(r) else None
+        name = clean_str(g("name"))
+        hq = clean_str(g("hq"))
+        if (name or "").lower().startswith("total") or (hq or "").lower().startswith("total"):
+            continue
+        kind_text = clean_str(g("kind"))
+        kind = org_change_kind(kind_text)
+        replaces = clean_str(g("replaces"))
+        if not replaces and kind_text:
+            mm = re.search(r"(?:replac\w*(?: of| for)?|in place of|against)\s+(?:mr\.?|ms\.?|mrs\.?)?\s*([a-z .]+)",
+                           kind_text, re.I)
+            if mm and letters_key(mm.group(1)):
+                replaces = mm.group(1).strip(" .")
+        if replaces and is_vacant(replaces):
+            replaces = None
+            kind = kind or "new"
+        if replaces and not kind:
+            kind = "replacement"
+        if not name or is_vacant(name):
+            if kind == "left" and replaces:
+                name = replaces
+            else:
+                continue
+        if has_markers and not kind:
+            continue  # an unchanged employee on the salary sheet
+        desig = clean_str(g("designation"))
+        level = org_level_of(desig) if desig else "kam"
+        doj = g("doj")
+        month = pnl_row_month(g("month"), None) or default_month
+        if not month and isinstance(doj, (datetime, date)):
+            month = f"{doj.year}-{doj.month:02d}"
+        out.append({"month": month or utc_today().strftime("%Y-%m"), "name": name, "hq": hq, "level": level,
+                    "designation": desig, "replaces": replaces, "kind": kind,
+                    "doj": doj.date().isoformat() if isinstance(doj, datetime) else
+                    (doj.isoformat() if isinstance(doj, date) else clean_str(doj))})
+    return out, has_markers
+
+
+def org_same_person(a: Optional[str], b: Optional[str], loose: bool = False) -> bool:
+    """Same person: same name, or first name with initials / the rest ("Sunil Y");
+    loose also takes a short or near spelling ("Rishab" ~ "Rishabh"), for use
+    within one HQ."""
+    if not a or not b or is_vacant(a) or is_vacant(b):
+        return False
+    return max(org_name_score(a, b), org_name_score(b, a)) >= (1 if loose else 2) or letters_key(a) == letters_key(b)
+
+
+def org_rows_at_hq(rows: List[dict], hq: Optional[str]) -> List[dict]:
+    if not hq:
+        return []
+    exact = [r for r in rows if hq_key(r.get("hq")) == hq_key(hq)]
+    if exact:
+        return exact
+    near = [r for r in rows if org_same_hq(r.get("hq"), hq)]
+    if near:
+        return near
+    k = letters_key(hq)[:5]
+    return [r for r in rows if len(k) == 5 and letters_key(r.get("hq")).startswith(k)]
+
+
+def apply_org_change(rows: List[dict], c: dict, full_list: bool) -> dict:
+    """Apply one change to the organogram rows (in place). Returns
+    {status: applied | unchanged | skipped, reason, level, seqs, old}."""
+    level, name, kind = c["level"], c["name"], c.get("kind")
+    new_val = "Vacant" if kind == "left" else name
+    res = {"level": None, "seqs": [], "old": [], "reason": None}
+
+    def done(lvl, targets):
+        res.update(level=lvl, seqs=[r["seq"] for r in targets], old=[r.get(lvl) for r in targets])
+        for r in targets:
+            r[lvl] = new_val
+        res["status"] = "applied"
+        return res
+
+    def skip(reason, status="skipped"):
+        res.update(status=status, reason=reason)
+        return res
+
+    if not level:
+        return skip(f"designation “{c.get('designation') or ''}” is not KAM, ABM, BM, Sr BM, AGM or GM")
+    old = c.get("replaces") or (name if kind == "left" else None)
+    if level == "kam":
+        at = org_rows_at_hq(rows, c.get("hq"))
+        if not at:
+            return skip(f"HQ “{c.get('hq') or ''}” is not on the organogram")
+        if any(org_same_person(r.get("kam"), name, loose=True) for r in at) and kind != "left":
+            return skip("already on the organogram", "unchanged")
+        if old:
+            hit = [r for r in at if org_same_person(r.get("kam"), old, loose=True)]
+        else:  # the HQ's vacant post, else its one KAM (replaced)
+            hit = [r for r in at if is_vacant(r.get("kam"))] or (at if len(at) == 1 else [])
+        if len(hit) != 1:
+            return skip(f"{len(at)} KAM posts at {at[0]['hq']}: say whom they replace")
+        return done("kam", hit)
+    # Manager posts
+    levels = ["abm", "bm"] if level == "bm?" else [level]
+    if old:  # the person replaced (or leaving), wherever they sit at these levels
+        for lvl in levels:
+            hit = [r for r in rows if org_same_person(r.get(lvl), old)]
+            if hit:
+                if kind != "left" and all(org_same_person(r.get(lvl), name) for r in hit):
+                    return skip("already on the organogram", "unchanged")
+                return done(lvl, hit)
+        if kind == "left":
+            return skip(f"{old} is not on the organogram as {ORG_LEVEL_LABELS.get(levels[0])}")
+    for lvl in levels:
+        if any(org_same_person(r.get(lvl), name) for r in rows):
+            return skip("already on the organogram", "unchanged")
+    at = org_rows_at_hq(rows, c.get("hq"))
+    if not at:
+        return skip(f"HQ “{c.get('hq') or ''}” is not on the organogram" if c.get("hq")
+                    else "no HQ and no one named as replaced")
+    # The post at this HQ: the vacant one if there is one, else the one person
+    # holding it there (replaced)
+    for lvl in levels:
+        vac = [r for r in at if not r.get(lvl) or is_vacant(r.get(lvl))]
+        if vac:
+            anchor = vac[0]
+            above = ORG_LEVELS[ORG_LEVELS.index(lvl) + 1:]
+            order = sorted(rows, key=lambda r: r["seq"])
+            i = order.index(anchor)
+            block = [anchor]
+            for step in (-1, 1):  # the vacant post's run of HQs under the same seniors
+                j = i + step
+                while 0 <= j < len(order) and (not order[j].get(lvl) or is_vacant(order[j].get(lvl))) and \
+                        all(letters_key(order[j].get(a)) == letters_key(anchor.get(a)) for a in above):
+                    block.append(order[j])
+                    j += step
+            return done(lvl, block)
+    for lvl in levels:
+        holders = {letters_key(r.get(lvl)) for r in at}
+        if len(holders) == 1:
+            holder = at[0].get(lvl)
+            return done(lvl, [r for r in rows if letters_key(r.get(lvl)) == letters_key(holder)])
+    return skip(f"several {ORG_LEVEL_LABELS.get(levels[0])} at {at[0]['hq']}: say whom they replace")
+
+
+async def org_rows_for(month: Optional[str] = None, with_seq: bool = True) -> List[dict]:
+    """The organogram as it stood in a month: today's, with the staff changes
+    of later months undone."""
+    rows = await db.org_chart.find({}, {"_id": 0}).sort("seq", 1).to_list(5000)
+    if month and rows:
+        later = await db.org_changes.find({"month": {"$gt": month}}, {"_id": 0}).sort("order", -1).to_list(5000)
+        by_seq = {r.get("seq"): r for r in rows}
+        for ch in later:
+            for sq, old in zip(ch.get("seqs") or [], ch.get("old") or []):
+                if sq in by_seq:
+                    by_seq[sq][ch["level"]] = old
+    if not with_seq:
+        for r in rows:
+            r.pop("seq", None)
+    return rows
+
+
+@api_router.post("/org/changes")
+async def upload_org_changes(file: UploadFile = File(...), user: dict = Depends(require_user_manager)):
+    """Upload the salary / staff-changes sheet: new joiners and replacements at
+    HQs (KAM) and in ABM / BM / Sr BM / AGM / GM posts. Only the person in each
+    post changes; HQs, posts and the reporting line stay the same."""
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
+    try:
+        wb = load_workbook(filename=BytesIO(await file.read()), data_only=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
+    rows = await db.org_chart.find({}, {"_id": 0}).sort("seq", 1).to_list(5000)
+    if not rows:
+        raise HTTPException(status_code=400, detail="Upload the organogram first: staff changes update it.")
+    fname = re.sub(r"[_\-.]", " ", file.filename or "")
+    changes, full_list = [], False
+    for ws in wb.worksheets:
+        month = parse_sheet_month(ws.title) or parse_sheet_month(fname)
+        got, markers = parse_org_changes_sheet(ws, month)
+        if got:
+            changes += got
+            full_list = full_list or not markers
+    if not changes:
+        raise HTTPException(status_code=400, detail="No staff changes found. The sheet needs Employee Name and HQ "
+                                                    "or Designation columns, and a Type / Remarks column (New, "
+                                                    "Replacement, Left) or a column naming whom they replace.")
+    last = await db.org_changes.find_one({}, {"_id": 0, "order": 1}, sort=[("order", -1)])
+    order = (last or {}).get("order", 0)
+    now = datetime.now(timezone.utc).isoformat()
+    applied, unchanged, skipped = [], [], []
+    for c in sorted(changes, key=lambda c: c["month"]):
+        r = apply_org_change(rows, c, full_list)
+        item = {"name": c["name"], "hq": c.get("hq"), "designation": c.get("designation"),
+                "kind": c.get("kind"), "month": c["month"], "replaces": c.get("replaces")}
+        if r["status"] != "applied":
+            (unchanged if r["status"] == "unchanged" else skipped).append({**item, "reason": r["reason"]})
+            continue
+        order += 1
+        olds = [o for o in dict.fromkeys(r["old"]) if o]
+        doc = {**item, "id": str(uuid.uuid4()), "order": order, "level": r["level"], "seqs": r["seqs"],
+               "old": r["old"], "new": rows[[x["seq"] for x in rows].index(r["seqs"][0])][r["level"]],
+               "hqs": [x["hq"] for x in rows if x["seq"] in set(r["seqs"])], "doj": c.get("doj"),
+               "was": ", ".join(olds) or None, "created_at": now, "uploaded_by": user.get("name")}
+        await db.org_changes.insert_one(dict(doc))
+        for sq in r["seqs"]:
+            row = next(x for x in rows if x["seq"] == sq)
+            await db.org_chart.update_one({"seq": sq}, {"$set": {r["level"]: row[r["level"]]}})
+        doc.pop("_id", None)
+        applied.append({k: doc[k] for k in ("name", "level", "was", "new", "hqs", "month", "kind")})
+    await db.app_meta.update_one({"key": "org_chart"}, {"$set": {"changes_at": now, "changes_file": file.filename}},
+                                 upsert=True)
+    msg = f"{len(applied)} change{'s' if len(applied) != 1 else ''} made to the organogram"
+    if unchanged:
+        msg += f", {len(unchanged)} already on it"
+    if skipped:
+        msg += f", {len(skipped)} not applied"
+    return {"type": "org_changes", "message": msg, "applied": applied, "unchanged": unchanged, "skipped": skipped,
+            "level_labels": ORG_LEVEL_LABELS, "filename": file.filename}
+
+
 @api_router.get("/org")
 async def get_org_chart(user: dict = Depends(require_user_manager)):
-    rows = await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000)
+    rows = await org_rows_for(None, with_seq=False)
     meta = await db.app_meta.find_one({"key": "org_chart"}, {"_id": 0}) or {}
+    changes = await db.org_changes.find({}, {"_id": 0, "seqs": 0, "old": 0}).sort("order", -1).to_list(500)
     return {"rows": rows, "uploaded_at": meta.get("uploaded_at"), "filename": meta.get("filename"),
-            "levels": list(ORG_LEVELS), "level_labels": ORG_LEVEL_LABELS}
+            "levels": list(ORG_LEVELS), "level_labels": ORG_LEVEL_LABELS, "changes": changes}
 
 
 @api_router.get("/pnl/template")
@@ -4269,7 +4580,7 @@ async def team_rollups(month: str) -> dict:
     own plus all their juniors' (reporting line from the organogram, else the
     P&L sheet). Keyed by Employee Review key."""
     entries = await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000)
-    org_rows = await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000)
+    org_rows = await org_rows_for(month, with_seq=False)
     if not entries and not org_rows:
         return {}
     rows, _ = await pnl_employee_rows(month, entries, org_rows)
@@ -4992,7 +5303,7 @@ async def build_report(month: Optional[str], user: dict) -> dict:
         # Same as the P&L page: a manager's figures are their team's
         rows, _ = await pnl_employee_rows(
             month, await db.pnl_entries.find({"month": month}, {"_id": 0}).to_list(5000),
-            await db.org_chart.find({}, {"_id": 0, "seq": 0}).sort("seq", 1).to_list(5000))
+            await org_rows_for(month, with_seq=False))
         if not chairman:
             rows = [{k: r.get(k) for k in PNL_EMPLOYEE_LIMITED_FIELDS} for r in rows]
         pnl = {"full": chairman, "employees": len(rows),
