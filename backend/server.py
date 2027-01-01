@@ -1476,7 +1476,7 @@ def parse_mgmt_sheet(ws, month: str) -> Optional[dict]:
 
 TERR_HEADER_SKIP = ("h.q", "region / hq", "territory management")
 TERR_GROUP_WORDS = ("region", "zone", "team", "india")
-VACANT_WORDS = ("vacant", "")
+VACANT_WORDS = ("vacant", "", "vcant", "vaccant", "vacent", "vacnt")
 
 
 def letters_key(text: Optional[str]) -> str:
@@ -2023,10 +2023,17 @@ TARGET_SKIP_WORDS = ("s no", "s.no", "sno", "sr", "sl", "region", "zone", "state
 
 def target_field(header) -> Optional[str]:
     """What a column of the employee targets sheet holds: month, name, hq,
-    code, designation, total, a brand, or None (left out)."""
-    h = re.sub(r"\s+", " ", str(header or "")).strip().lower()
+    code, designation, csa (the distributor), total, a brand, or None (left
+    out; e.g. a date heading, which may head the total column)."""
+    if header is None or isinstance(header, (datetime, date, int, float)):
+        return None
+    h = re.sub(r"\s+", " ", str(header)).strip().lower()
     if not h:
         return None
+    if letters_key(h) in ("hq", "headquarter", "headquarters", "territory", "hqname", "nameofhq"):
+        return "hq"
+    if letters_key(h) in ("csa", "cfa", "distributor", "stockist", "superstockist", "party", "csaname"):
+        return "csa"
     if h == "month" or h.startswith("month "):
         return "month"
     if any(w in h for w in ("employee name", "be name", "kam name", "name of")) or h in ("name", "employee", "be", "kam", "be / kam", "be/kam"):
@@ -2052,10 +2059,19 @@ def target_brand_name(header) -> str:
     return re.sub(r"^[\s:\-–]+|[\s:\-–]+$", "", t).strip() or str(header).strip()
 
 
+TARGET_SUBTOTAL_WORDS = ("total", "team", "region", "zone", "all india", "grand total")
+
+
 def parse_target_sheet(ws, default_month: Optional[str]):
     """Rows of an employee targets sheet -> (docs, skipped). One row per
-    employee: name and HQ, one column per brand and a total; a blank total is
-    the brands added up. Rows with no name or no figures are skipped."""
+    employee (or per HQ, with a blank or "Vacant" name for a vacant post).
+    Only the Total column is the target, in ₹ lakhs; with no column headed
+    total or target, the last column with figures is the total. Brand columns
+    are kept as they are (often quantities) and never added up into it.
+    Manager, team, region and zone subtotal rows between the employees are
+    left out: a row with a subtotal word ("Team", "Zone Total", "All India"),
+    or, where the sheet has a CSA / distributor column, a row without one whose
+    total is the sum of the rows just above it ("Ashish Tiwari" after his HQs)."""
     rows = list(ws.iter_rows(values_only=True))
     head_i = None
     for i, r in enumerate(rows[:20]):
@@ -2065,49 +2081,79 @@ def parse_target_sheet(ws, default_month: Optional[str]):
             break
     if head_i is None:
         return [], []
-    cols = {}
+    cols, seen = {}, set()
     for j, c in enumerate(rows[head_i]):
         f = target_field(c)
         if f == "brand":
             cols[j] = ("brand", target_brand_name(c))
-        elif f and f not in [v[0] for v in cols.values() if v[0] != "brand"]:
+        elif f and f not in seen:
             cols[j] = (f, None)
-    docs, skipped = [], []
-    for n, r in enumerate(rows[head_i + 1:], start=head_i + 2):
+            seen.add(f)
+    data = rows[head_i + 1:]
+    if "total" not in seen:
+        numeric = [j for j in range(max((len(r) for r in data if r), default=0))
+                   if any(to_float(r[j]) is not None for r in data if r and j < len(r))]
+        if not numeric:
+            return [], []
+        cols[numeric[-1]] = ("total", None)  # the last column with figures
+    has_csa = "csa" in seen
+    docs, skipped, pending = [], [], []  # pending: figures of rows not yet inside a subtotal
+
+    def close(v):
+        """Is v the sum of the last few pending rows? Pop them if so."""
+        acc = 0.0
+        for k in range(1, len(pending) + 1):
+            acc += pending[-k]
+            if abs(acc - v) <= 0.02 + abs(v) * 0.0005:
+                del pending[-k:]
+                return True
+        return False
+
+    for n, r in enumerate(data, start=head_i + 2):
         vals = {"brands": {}}
         for j, (f, brand) in cols.items():
-            v = r[j] if j < len(r) else None
+            v = r[j] if r and j < len(r) else None
             if f == "brand":
                 num = to_float(v)
                 if num is not None:
                     vals["brands"][brand] = num
             else:
                 vals[f] = v
+        total = to_float(vals.get("total"))
         name, hq = clean_str(vals.get("name")), clean_str(vals.get("hq"))
-        if (name or hq or "").lower().startswith(("total", "grand total", "all india")):
+        if total is None:
+            continue  # no target figure (a heading or an empty HQ line)
+        label = (hq or name or "").lower()
+        if any(label == w or label.startswith(w + " ") or label.endswith(" " + w) for w in TARGET_SUBTOTAL_WORDS):
+            close(total)
+            pending.append(total)
             continue
+        if has_csa and not clean_str(vals.get("csa")) and total and close(total):
+            pending.append(total)
+            continue
+        pending.append(total)
         vacant = not name or is_vacant(name)
         if vacant:
             if not hq:
                 continue
             name = "Vacant"  # an HQ-wise target: the HQ's vacant post
-        total = to_float(vals.get("total"))
-        if total is None and vals["brands"]:
-            total = round(sum(vals["brands"].values()), 2)
         month = pnl_row_month(vals.get("month"), default_month)
-        if total is None or not month:
-            skipped.append({"row": n, "name": name, "reason": "no month" if not month else "no target figures"})
+        if not month:
+            skipped.append({"row": n, "name": name, "reason": "no month"})
             continue
         docs.append({"id": str(uuid.uuid4()), "month": month, "name": name, "hq": hq, "vacant": vacant,
                      "code": clean_str(vals.get("code")), "designation": clean_str(vals.get("designation")),
-                     "brands": vals["brands"], "total": round(total, 2)})
+                     "csa": clean_str(vals.get("csa")), "brands": vals["brands"], "total": round(total, 4)})
     return docs, skipped
 
 
-def target_for(d: dict, by_name: dict, targets: List[dict]) -> Optional[dict]:
+def target_for(d: dict, by_name: dict, targets: List[dict], used: Optional[set] = None) -> Optional[dict]:
     """The uploaded target of a territory-sheet row: same name (and HQ when two
-    share a name), else a close name at the same HQ."""
-    cands = by_name.get(letters_key(d.get("be_name"))) or []
+    share a name), else the same HQ and a matching name ("Rishab" for
+    "Rishabh", "Dharam Birla" for "Dharmendra Birla"), the exact HQ spelling
+    winning a tie."""
+    used = used or set()
+    cands = [t for t in by_name.get(letters_key(d.get("be_name"))) or [] if t["id"] not in used]
     if len(cands) == 1:
         return cands[0]
     same = [t for t in cands if org_same_hq(t.get("hq"), d.get("hq"))]
@@ -2115,9 +2161,25 @@ def target_for(d: dict, by_name: dict, targets: List[dict]) -> Optional[dict]:
         return same[0]
     if cands:
         return None
-    near = [t for t in targets if org_same_hq(t.get("hq"), d.get("hq"))
-            and org_name_score(t["name"], d.get("be_name")) >= 2]
-    return near[0] if len(near) == 1 else None
+    dh = letters_key(d.get("hq"))
+
+    def same_hq(t):
+        th = letters_key(t.get("hq"))
+        return bool(dh and th) and (th[:5] == dh[:5] or org_same_hq(t.get("hq"), d.get("hq")))
+
+    def score(t):
+        a, b = t["name"], d.get("be_name") or ""
+        return max(org_name_score(a, b), org_name_score(b, a))
+
+    scored = [(score(t), t) for t in targets if t["id"] not in used and same_hq(t)]
+    scored = [x for x in scored if x[0] >= 1]
+    if not scored:
+        return None
+    best = max(sc for sc, _ in scored)
+    top = [t for sc, t in scored if sc == best]
+    if len(top) > 1:
+        top = [t for t in top if letters_key(t.get("hq")) == dh] or top
+    return top[0] if len(top) == 1 else None
 
 
 def apply_uploaded_targets(tdocs: List[dict], targets: List[dict]) -> List[dict]:
@@ -2140,7 +2202,7 @@ def apply_uploaded_targets(tdocs: List[dict], targets: List[dict]) -> List[dict]
     for d in tdocs:
         if is_vacant(d.get("be_name")):
             continue
-        t = target_for(d, by_name, named)
+        t = target_for(d, by_name, named, used)
         if t and t["id"] not in used:
             put(d, t)
     # HQ-wise targets (blank or "Vacant" KAM) go to the HQ's vacant rows, one each:
@@ -2182,10 +2244,10 @@ async def targets_template(user: dict = Depends(require_admin)):
     brands = brands or ["Brand 1", "Brand 2", "Brand 3"]
     wb = Workbook()
     ws = wb.active
-    ws.title = "Targets"
-    ws.append(["Month", "Employee Name", "HQ"] + brands + ["Total Target"])
-    m = utc_today().strftime("%Y-%m")
-    ws.append([m, "Employee name", "Indore"] + [None] * len(brands) + [None])
+    ws.title = utc_today().strftime("%b %Y")  # the month is read from the sheet name
+    ws.append(["H.Q", "BE/KAM Name", "CSA"] + brands + ["Total (₹ lakhs)"])
+    ws.append(["Indore 1", "Employee name", "Distributor"] + [None] * len(brands) + [None])
+    ws.append(["Indore 2", "Vacant", "Distributor"] + [None] * len(brands) + [None])
     ws.column_dimensions["B"].width = 24
     buf = BytesIO()
     wb.save(buf)
@@ -2196,8 +2258,9 @@ async def targets_template(user: dict = Depends(require_admin)):
 
 @api_router.post("/performance/targets/upload")
 async def upload_targets(file: UploadFile = File(...), user: dict = Depends(require_admin)):
-    """Brand-wise and total target of each employee for a month (₹ lakhs, as
-    on the performance sheets). Re-uploading a month replaces its targets."""
+    """Target of each employee (or vacant HQ post) for a month: the Total
+    column (else the last column), in ₹ lakhs; brand columns are kept as they
+    are. Subtotal rows are left out. Re-uploading a month replaces it."""
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
     try:
@@ -2205,8 +2268,13 @@ async def upload_targets(file: UploadFile = File(...), user: dict = Depends(requ
     except Exception:
         raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
     docs, skipped = [], []
+    def has_year(t):
+        return bool(re.search(r"20\d{2}|\b\d{2}\b|_\d{2}\b", t or ""))
+    fname = re.sub(r"[_\-.]", " ", file.filename or "")
     for sn in wb.sheetnames:
-        d, sk = parse_target_sheet(wb[sn], parse_sheet_month(sn) or parse_sheet_month(file.filename))
+        month = next((parse_sheet_month(t) for t in (sn, fname) if has_year(t) and parse_sheet_month(t)), None) \
+            or parse_sheet_month(sn) or parse_sheet_month(fname)
+        d, sk = parse_target_sheet(wb[sn], month)
         docs += d
         skipped += sk
     if not docs:
@@ -2228,7 +2296,8 @@ async def upload_targets(file: UploadFile = File(...), user: dict = Depends(requ
     brands = sorted({b for d in docs for b in d["brands"]})
     n_vac = sum(1 for d in docs if d.get("vacant"))
     msg = (f"Targets saved for {len(docs) - n_vac} employees"
-           + (f" and {n_vac} vacant HQ posts" if n_vac else "") + f" ({', '.join(months)})"
+           + (f" and {n_vac} vacant HQ posts" if n_vac else "") + f" ({', '.join(months)}): total "
+           + f"₹{round(sum(d['total'] for d in docs), 2)} lakhs"
            + (f", {len(brands)} brands" if brands else "") + ".")
     return {"message": msg, "inserted_count": len(docs), "months": months, "brands": brands,
             "skipped": skipped, "not_on_performance_sheet": not_on_sheet}

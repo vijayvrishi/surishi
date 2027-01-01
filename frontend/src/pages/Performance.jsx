@@ -173,7 +173,7 @@ export default function Performance() {
         <UploadModal
           endpoint="/performance/targets/upload"
           title="Upload Employee Targets"
-          hint="Excel (.xlsx) with one row per employee (or per HQ: leave the name blank or write Vacant for a vacant post): Month, Employee Name, HQ, a column for each brand's target and Total Target, in ₹ lakhs as on the performance sheets. A blank Total is the brands added up. If there is no Month column, name the sheet by month (e.g. “Jan 2027”). This is each employee's target for the whole month: it replaces the territory sheet's target. Re-uploading a month replaces its targets. Download the template for the columns."
+          hint="Excel (.xlsx): H.Q, BE/KAM Name, CSA, brand columns and, last, the Total target in ₹ lakhs. Only the Total (last) column is taken as the target; brand columns are kept for reference. A blank or “Vacant” name is the HQ's vacant post. Manager, team, zone and All India subtotal rows are left out automatically. The month is read from the sheet or file name (e.g. “Janury_27” = January 2027) or a Month column. This is the target for the whole month, replacing the performance sheet's. Re-uploading a month replaces it."
           onClose={() => setShowTargets(false)}
           onDone={() => load(month)}
         />
@@ -549,10 +549,10 @@ function EmployeesView({ data, compareLabel }) {
               </div>
               {Object.keys(sel.brand_targets || {}).length > 0 && (
                 <table className="data-table">
-                  <thead><tr><th>Brand</th><th>Target for the month</th><th>Share</th></tr></thead>
+                  <thead><tr><th>Brand</th><th title="As on the uploaded target sheet">Brand target (qty, as on the sheet)</th></tr></thead>
                   <tbody>
-                    {Object.entries(sel.brand_targets).sort((a, z) => z[1] - a[1]).map(([b, v]) => (
-                      <tr key={b}><td>{b}</td><td>{num(v, 2)}</td><td>{sel.target ? pct((v / sel.target) * 100) : "—"}</td></tr>
+                    {Object.entries(sel.brand_targets).map(([b, v]) => (
+                      <tr key={b}><td>{b}</td><td>{num(v, 2)}</td></tr>
                     ))}
                   </tbody>
                 </table>
