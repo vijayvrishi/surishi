@@ -587,7 +587,7 @@ function EmployeesView({ data, compareLabel }) {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.key + r.hq} onClick={() => setSelected(r.key)} style={{ cursor: "pointer", background: r.key === selected ? "var(--ink-100)" : undefined }}>
-                  <td style={{ fontWeight: 600, color: r.vacant ? "var(--ink-500)" : undefined }}>{r.vacant ? <i>Vacant</i> : r.name}{r.vacant ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>HQ-wise target for the vacant post</div> : null}{!r.vacant && r.not_on_sheet ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>target only, not on the sales sheet</div> : null}</td><td>{r.hq}</td><td style={{ fontSize: 12.5 }}>{r.region}</td>
+                  <td style={{ fontWeight: 600, color: r.vacant ? "var(--ink-500)" : undefined }}>{r.vacant ? <i>Vacant</i> : r.name}{r.target_set_for ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>HQ target set for {r.target_set_for}</div> : r.vacant ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>HQ-wise target for the vacant post</div> : null}{!r.vacant && r.not_on_sheet ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>target only, not on the sales sheet</div> : null}</td><td>{r.hq}</td><td style={{ fontSize: 12.5 }}>{r.region}</td>
                   <td title={r.target_uploaded ? "Uploaded monthly target" : "Target from the performance sheet"}>
                     {num(r.target, 2)}{r.target_uploaded ? <span style={{ color: "var(--gold-600, #b7791f)", fontSize: 11 }}> ●</span> : null}
                   </td>

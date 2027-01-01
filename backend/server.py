@@ -2219,6 +2219,33 @@ def apply_uploaded_targets(tdocs: List[dict], targets: List[dict]) -> List[dict]
             if d:
                 taken.add(id(d))
                 put(d, t)
+
+    def left_rows():
+        return [d for d in tdocs if not d.get("target_uploaded")]
+
+    def left_targets():
+        return [t for t in targets if t["id"] not in used]
+
+    # A name found at one HQ only, written differently ("Sudhakar" at Vizac is
+    # "S. Sudhakar" at Vishakhapatnam)
+    def nscore(t, d):
+        return max(org_name_score(t["name"], d.get("be_name") or ""), org_name_score(d.get("be_name") or "", t["name"]))
+    for t in [t for t in left_targets() if not t.get("vacant") and len(letters_key(t["name"])) > 5]:
+        rows = [d for d in left_rows() if not is_vacant(d.get("be_name")) and nscore(t, d) >= 1]
+        if len(rows) == 1 and sum(1 for u in left_targets() if not u.get("vacant") and nscore(u, rows[0]) >= 1) == 1:
+            put(rows[0], t)
+    # Whatever is left: the HQ's one remaining target goes to its one remaining
+    # row (a new joiner the sales sheet still shows as Vacant, or the reverse);
+    # the target keeps the name it was set for
+    for exact in (True, False):
+        def same(a, b):
+            return letters_key(a) == letters_key(b) if exact else org_same_hq(a, b)
+        for t in left_targets():
+            rows = [d for d in left_rows() if same(d.get("hq"), t.get("hq"))]
+            if len(rows) == 1 and sum(1 for u in left_targets() if same(rows[0].get("hq"), u.get("hq"))) == 1:
+                put(rows[0], t)
+                if letters_key(t["name"]) != letters_key(rows[0].get("be_name")):
+                    rows[0]["target_set_for"] = t["name"]
     return [t for t in targets if t["id"] not in used]
 
 
@@ -2448,13 +2475,14 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     emp_rows = []
     for d in tdocs:
         if is_vacant(d.get("be_name")):
-            if d.get("target_uploaded"):  # an HQ-wise target for the vacant post
+            if d.get("target_uploaded"):  # an HQ-wise target (or a new joiner's) for the vacant post
                 emp_rows.append({"key": f"vacant|{d.get('id')}", "name": "Vacant", "hq": (d.get("hq") or "").strip(),
                                  "region": d.get("region"), "target": d.get("target"), "sales": d.get("sales_total"),
                                  "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
                                  "weeks": [d.get(w) for w in ("w1", "w2", "w3", "w4")], "doj": None,
                                  "target_uploaded": True, "brand_targets": d.get("brand_targets") or {},
                                  "sheet_target": d.get("sheet_target"), "vacant": True,
+                                 "target_set_for": d.get("target_set_for"),
                                  "prev": None, "change_pct": None})
             continue
         k = employee_key(d)
@@ -2465,7 +2493,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
             "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
             "weeks": [d.get(w) for w in ("w1", "w2", "w3", "w4")], "doj": d.get("doj"),
             "target_uploaded": bool(d.get("target_uploaded")), "brand_targets": d.get("brand_targets") or {},
-            "sheet_target": d.get("sheet_target"),
+            "sheet_target": d.get("sheet_target"), "target_set_for": d.get("target_set_for"),
             "prev": prev_val, "change_pct": pct_change(d.get("sales_total"), prev_val),
         })
     # Targets uploaded for people not (yet) on the month's territory sheet

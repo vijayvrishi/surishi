@@ -147,3 +147,26 @@ class TestHqWise:
         ws = sheet([["Month", "HQ", "Total Target"], ["2026-12", "Agra", 3], ["2026-12", "Total", 3]]).active
         docs, _ = server.parse_target_sheet(ws, None)
         assert [(d["name"], d["hq"], d["vacant"], d["total"]) for d in docs] == [("Vacant", "Agra", True, 3)]
+
+
+class TestLeftoverMatching:
+    def _t(self, name, hq, total, vacant=False):
+        return {"id": f"{name}|{hq}", "name": name, "hq": hq, "vacant": vacant, "total": total, "brands": {}}
+
+    def test_name_elsewhere_and_hq_pairing(self):
+        rows = [{"id": "a", "be_name": "S. Sudhakar", "hq": "Vishakhapatnam", "target": 1.0, "sales_total": 0.5},
+                {"id": "b", "be_name": "Vacant", "hq": "Azamgarh", "target": 1.0, "sales_total": 0.2},
+                {"id": "c", "be_name": "Hemant Kumar", "hq": "Indore", "target": 1.0, "sales_total": 0.4},
+                {"id": "d", "be_name": "Sunil Yadav", "hq": "Pryagraj", "target": 1.0, "sales_total": 0.1},
+                {"id": "e", "be_name": "Ramanpreet", "hq": "Jalandhar", "target": 1.0, "sales_total": 0.1},
+                {"id": "f", "be_name": "Other", "hq": "Jalandhar", "target": 1.0, "sales_total": 0.1}]
+        targets = [self._t("Sudhakar", "Vizac", 0.8), self._t("Anoop", "Azamgarh", 1.25),
+                   self._t("Hemant Jain", "INDORE 1", 1.74), self._t("Vacant", "Pryagraj", 0.32, True),
+                   self._t("Kunal Tondon", "Jalandhar", 1.26)]
+        left = server.apply_uploaded_targets(rows, targets)
+        by = {r["id"]: r for r in rows}
+        assert by["a"]["target"] == 0.8 and "target_set_for" not in by["a"]
+        assert by["b"]["target"] == 1.25 and by["b"]["target_set_for"] == "Anoop"
+        assert by["c"]["target"] == 1.74 and by["d"]["target"] == 0.32
+        assert [t["name"] for t in left] == ["Kunal Tondon"]  # two rows left at Jalandhar: not guessed
+        assert not by["e"].get("target_uploaded") and not by["f"].get("target_uploaded")
