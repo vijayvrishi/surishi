@@ -367,7 +367,7 @@ from the Performance page ("Upload Targets", `POST /api/performance/targets/uplo
 template at `GET /api/performance/targets/template` with the latest month's
 brands as columns): Month, Employee Name, HQ, a column per brand and Total
 Target, in ₹ lakhs; a blank total is the brands added up; re-uploading a month
-replaces it (collection `employee_targets`). The uploaded total replaces the
+replaces it (collection `employee_targets`). Targets can also be HQ-wise: a row with an HQ and a blank or "Vacant" KAM name is that HQ's vacant post, and takes the HQ's vacant row on the territory sheet (one row each); it shows as "Vacant" in the Employees tab and counts in the region and All India targets, not in the BE / KAM count. The uploaded total replaces the
 territory sheet's target for that employee and month: Employees tab (marked ●,
 brand-wise split in the employee's detail), manager team totals, the All
 India target and the Employee Review achievement %. People with a target but

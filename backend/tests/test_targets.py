@@ -94,3 +94,33 @@ class TestEndpoints:
         from openpyxl import load_workbook
         ws = load_workbook(BytesIO(r.content)).active
         assert [c.value for c in ws[1]] == ["Month", "Employee Name", "HQ", "Alpha", "Zeta", "Total Target"]
+
+
+class TestHqWise:
+    def test_blank_or_vacant_kam_is_the_hqs_vacant_post(self, api):
+        head = api.add_user("chairman")
+        asyncio.run(api.db.territory_performance.insert_many([
+            {"id": "t1", "month": "2026-12", "region": "UP", "hq": "Agra", "be_name": "Vacant",
+             "target": 3.0, "w1": None, "w2": None, "w3": None, "w4": 0.5, "sales_total": 0.5},
+            {"id": "t2", "month": "2026-12", "region": "UP", "hq": "Agra", "be_name": "Vacant",
+             "target": 3.0, "w1": None, "w2": None, "w3": None, "w4": None, "sales_total": None},
+            {"id": "t3", "month": "2026-12", "region": "UP", "hq": "Meerut 1", "be_name": "Gaurav",
+             "target": 2.0, "w1": 1.0, "w2": None, "w3": None, "w4": None, "sales_total": 1.0},
+        ]))
+        wb = sheet([["Month", "Employee Name", "HQ", "Brand A", "Total Target"],
+                    ["2026-12", None, "AGRA", 1, 2],
+                    ["2026-12", "Vacant", "Agra", 1, 4],
+                    ["2026-12", "", "Varanasi 2", 1, 1],
+                    ["2026-12", "Gaurav", "Meerut", 5, None]])
+        body = post_file(api, "/api/performance/targets/upload", head, wb).json()
+        assert "3 vacant HQ posts" in body["message"]
+        assert body["not_on_performance_sheet"] == ["Vacant (Varanasi 2)"]
+        e = api.get("/api/performance/overview?month=2026-12", headers=head).json()["employees"]
+        vac = sorted((r["hq"], r["target"]) for r in e["rows"] if r.get("vacant"))
+        assert vac == [("Agra", 2), ("Agra", 4), ("Varanasi 2", 1)]
+        assert e["total"]["target"] == 2 + 4 + 5 + 1 and e["total"]["employees"] == 1
+
+    def test_hq_only_sheet(self):
+        ws = sheet([["Month", "HQ", "Total Target"], ["2026-12", "Agra", 3], ["2026-12", "Total", 3]]).active
+        docs, _ = server.parse_target_sheet(ws, None)
+        assert [(d["name"], d["hq"], d["vacant"], d["total"]) for d in docs] == [("Vacant", "Agra", True, 3)]
