@@ -356,6 +356,12 @@ With an organogram, the Employee tab rolls figures up along it:
   ("Meerut 1", "Meerut 2" vs "MEERUT"; "Vadodra" vs "VADODARA") share the
   P&L sheet's one figure.
 
+**Performance > Employees.** Each BE / KAM's sales week by week (Wk 1-4)
+from the performance (territory) sheet and the month's sales till date,
+against target. A "Managers (team total)" view adds up each manager's team
+from the same sheet (reporting line as in P&L; each territory row once), with
+the team list on click; it needs that month's Employee Review sheet.
+
 **Across the app.** The same team figures are used wherever a manager's
 sales and cost appear: in Employee Review (the "sales below CTC + expenses"
 check and the sales-vs-cost score use the team's sales against the team's

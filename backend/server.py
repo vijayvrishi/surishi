@@ -1970,6 +1970,43 @@ async def performance_growth(user: dict = Depends(require_feature("performance")
     return await compute_brand_growth()
 
 
+async def performance_managers(month: str, tdocs: List[dict]) -> List[dict]:
+    """Each manager's team sales from the territory sheet: the target, weekly
+    sales and month-to-date sales of everyone under them (reporting line as
+    in P&L), each territory row counted once."""
+    if not tdocs:
+        return []
+    teams = await team_rollups(month)
+    if not teams:
+        return []
+    reviews = {review_key(r): r for r in await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)}
+    idx = territory_index(tdocs)
+    out = []
+    for key, t in teams.items():
+        docs = {}
+        for k in [key] + [j.get("review_key") for j in t.get("team") or []]:
+            r = reviews.get(k)
+            d = match_territory(r, idx) if r else None
+            if d:
+                docs[d["id"]] = d
+        docs = list(docs.values())
+        target = sum_or_none(d.get("target") for d in docs)
+        sales = sum_or_none(d.get("sales_total") for d in docs)
+        out.append({"name": t["name"], "level": t.get("level"), "reports_to": t.get("reports_to"),
+                    "team_size": t.get("team_size"), "territories": len(docs),
+                    "target": round(target, 2) if target is not None else None,
+                    "sales": round(sales, 2) if sales is not None else None,
+                    "weeks": [sum_or_none(d.get(w) for d in docs) for w in ("w1", "w2", "w3", "w4")],
+                    "achievement_pct": ach_pct(sales, target),
+                    "members": sorted([{"name": (d.get("be_name") or "").strip(), "hq": d.get("hq"),
+                                        "target": d.get("target"), "sales": d.get("sales_total"),
+                                        "achievement_pct": ach_pct(d.get("sales_total"), d.get("target"))}
+                                       for d in docs], key=lambda m: -(m["sales"] or 0))})
+    order = list(ORG_LEVEL_LABELS.values())[::-1]
+    out.sort(key=lambda m: (order.index(m["level"]) if m["level"] in order else 99, -(m["sales"] or 0)))
+    return out
+
+
 @api_router.get("/performance/overview")
 async def performance_overview(month: Optional[str] = None, user: dict = Depends(require_feature("performance"))):
     """Everything the Performance page shows, for one month and month on month:
@@ -2116,6 +2153,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
             "key": k, "name": (d.get("be_name") or "").strip(), "hq": (d.get("hq") or "").strip(),
             "region": d.get("region"), "target": d.get("target"), "sales": d.get("sales_total"),
             "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
+            "weeks": [d.get(w) for w in ("w1", "w2", "w3", "w4")], "doj": d.get("doj"),
             "prev": prev_val, "change_pct": pct_change(d.get("sales_total"), prev_val),
         })
     emp_rows.sort(key=lambda r: (r["achievement_pct"] is None, -(r["achievement_pct"] or 0)))
@@ -2165,6 +2203,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     employees_out = {
         "week": None if tweek is None else tweek + 1, "complete": tweek is None or tweek >= 3,
         "rows": emp_rows, "trend": employees_trend, "regions": regions,
+        "managers": await performance_managers(month, tdocs) if month else [],
         "total": {"target": all_target, "sales": all_sales, "achievement_pct": ach_pct(all_sales, all_target),
                   "prev": all_prev, "change_pct": pct_change(all_sales, all_prev),
                   "hqs": len({letters_key(d.get("hq")) for d in tdocs}), "employees": len(emp_rows),

@@ -431,3 +431,29 @@ class TestTeamFiguresAcrossApp:
         assert hq_total == data["summary"]["total_sales"]  # HQ-wise: each person once, own figures
         low = {e["name"]: e for e in data["low_performers"]}
         assert all("sales_to_cost_pct" in e for e in low.values())
+
+
+class TestPerformanceEmployeeSales:
+    def test_weeks_till_date_and_manager_team_totals(self, api):
+        head = api.add_user("chairman")
+        post_file(api, "/api/org/upload", head, org_workbook())
+        seed_reviews(api)
+        terr = [
+            {"id": "t1", "month": "2026-12", "region": "UP", "hq": "Lucknow-1", "be_name": "Vipin Chaurasia",
+             "target": 6.0, "w1": 1.0, "w2": 2.0, "w3": None, "w4": None, "sales_total": 3.0, "achievement_pct": 50.0},
+            {"id": "t2", "month": "2026-12", "region": "UP", "hq": "Varanasi 1", "be_name": "Shubham Rai",
+             "target": 4.0, "w1": 1.5, "w2": 0.5, "w3": None, "w4": None, "sales_total": 2.0, "achievement_pct": 50.0},
+            {"id": "t3", "month": "2026-12", "region": "UP", "hq": "Meerut 1", "be_name": "Gaurav",
+             "target": 2.0, "w1": 1.0, "w2": 1.0, "w3": None, "w4": None, "sales_total": 2.0, "achievement_pct": 100.0},
+        ]
+        asyncio.run(api.db.territory_performance.insert_many(terr))
+        r = api.get("/api/performance/overview?month=2026-12", headers=head)
+        assert r.status_code == 200, r.text
+        e = r.json()["employees"]
+        vipin = next(x for x in e["rows"] if x["name"] == "Vipin Chaurasia")
+        assert vipin["weeks"] == [1.0, 2.0, None, None] and vipin["sales"] == 3.0
+        m = {x["name"]: x for x in e["managers"]}
+        assert m["Vicky Kapoor"]["sales"] == 7.0 and m["Vicky Kapoor"]["target"] == 12.0
+        assert m["Vicky Kapoor"]["weeks"][:2] == [3.5, 3.5] and m["Vicky Kapoor"]["territories"] == 3
+        assert m["Indresh Pandey"]["sales"] == 2.0  # only Shubham under him on the sheet
+        assert e["managers"][0]["level"] == "General Manager" or e["managers"][0]["name"] == "Vicky Kapoor"
