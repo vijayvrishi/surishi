@@ -93,9 +93,14 @@ export default function MyScorecard() {
         <Figure label="Doctor calls / day" value={num(e.avg_calls)} sub={`Minimum ${m.avg_calls} · ${num(e.calls)} calls`} bad={lowCalls} />
         <Figure label="Hours / day" value={num(e.avg_hours)} sub={`Minimum ${m.avg_hours} · ${num(e.days_present)} days present`} bad={lowHours} />
         <Figure label="Tour plan deviation" value={num(e.tp_deviation_pct, "%")} sub={`${num(e.tp_deviated_days)} days`} />
-        <Figure label={e.team_size ? "Team sales vs cost" : "Sales vs cost"} value={rupeesShort(e.sales)}
-                sub={e.team_size ? `Your team of ${e.team_size}: CTC + expenses ${rupeesShort(e.cost)}` : `Your CTC + expenses ${rupeesShort(e.cost)}`}
-                bad={lowSales} />
+        {e.cost != null ? (
+          <Figure label={e.team_size ? "Team sales vs cost" : "Sales vs cost"} value={rupeesShort(e.sales)}
+                  sub={e.team_size ? `Your team of ${e.team_size}: CTC + expenses ${rupeesShort(e.cost)}` : `Your CTC + expenses ${rupeesShort(e.cost)}`}
+                  bad={lowSales} />
+        ) : (
+          <Figure label={e.team_size ? "Team sales" : "Sales"} value={rupeesShort(e.sales)}
+                  sub={e.team_size ? `Your team of ${e.team_size}` : ""} />
+        )}
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>

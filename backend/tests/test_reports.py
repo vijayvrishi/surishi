@@ -185,10 +185,11 @@ class TestReport:
         assert d["show_money"] is False and d["summary"]["total_sales"] is None
         assert all(r["sales"] is None and r["cost"] is None for r in d["by_hq"] + d["by_designation"])
         assert all(t["sales"] is None for t in d["trend"])
-        assert d["by_hq"][0]["sales_to_cost_pct"] == 435.9  # the ratio is shown to everyone with access
+        assert all(r["sales_to_cost_pct"] is None for r in d["by_hq"] + d["by_designation"] + d["trend"])
+        assert all(x["sales_to_cost_pct"] is None and x["cost"] is None for x in d["low_performers"])
         assert d["pnl"] is None and d["meetings"] is None
 
-    def test_ceo_sees_profit_only_and_meeting_concerns(self, api):
+    def test_ceo_sees_no_profit_but_meeting_concerns(self, api):
         upload(api, SEPT)
         add_meeting(api, [
             {"employee": "Ravi", "hq": "Indore", "summary": "Missed plan", "action_items": ["Daily call report"],
@@ -197,8 +198,9 @@ class TestReport:
              "sentiment": "positive"}])
         set_perms(api, {"ceo": ["reports", "reviews", "pnl", "meetings"]})
         d = api.get("/api/reports", headers=api.add_user("ceo")).json()
-        assert d["pnl"]["full"] is False
-        assert set(d["pnl"]["top"][0]) == set(server.PNL_EMPLOYEE_LIMITED_FIELDS)
+        assert d["pnl"] is None  # profit is the chairman's only
+        chair = api.get("/api/reports", headers=api.chair).json()
+        assert chair["pnl"]["full"] is True and chair["by_hq"][0]["sales_to_cost_pct"] == 435.9
         m = d["meetings"]
         assert (m["count"], m["by_level"]["hq"], m["employees_discussed"]) == (1, 1, 2)
         assert m["sentiments"] == {"positive": 1, "neutral": 0, "concern": 1}
@@ -242,3 +244,14 @@ class TestDownloads:
         assert api.get("/api/reports/pdf", headers=hdr).status_code == 403
         assert api.get("/api/reports/excel", headers=hdr).status_code == 403
         assert api.get("/api/reports/pdf").status_code in (401, 403)
+
+
+class TestCostChairmanOnly:
+    def test_reviews_and_scorecard_hide_ctc_for_others(self, api):
+        upload(api, SEPT)
+        set_perms(api, {"agm": ["reviews"]})
+        emps = api.get("/api/reviews", headers=api.add_user("agm")).json()["employees"]
+        assert emps and all(e["ctc"] is None and e["expenses"] is None and e["cost"] is None for e in emps)
+        assert any(e["sales"] is not None for e in emps)  # sales (performance) stays
+        chair = api.get("/api/reviews", headers=api.chair).json()["employees"]
+        assert any(e["cost"] is not None for e in chair)

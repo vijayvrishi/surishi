@@ -261,6 +261,8 @@ earlier fixed rules, and the chairman can switch them off. A saved matrix
 records the pages it covered (`features_known`); a page added later starts at
 its default for every role instead of being off.
 
+**Profit is the chairman's only.** Profit / loss, margin, collection, expenditure, COGS, CTC and expenses — the figures profit is worked out from — are shown to the chairman only, everywhere: the P&L page (other P&L roles see the HQ, team, state, zone and employee names in name order with the figure cells blank, no chart or loss count), the report and dashboard (no Employee P&L section, no Sales % of Cost), Employee Review (CTC + expenses blank), My Scorecard (sales only) and the AI review notes (no cost given to the AI). Sales from the performance sheets stay visible as before.
+
 ### 3.8 Profit & Loss
 Monthly P&L for every **HQ**, rolled up by **BM / ABM team**, **state**,
 **AGM zone** and the **company** as a whole.

@@ -430,10 +430,18 @@ function LevelView({ level, label, rows: allRows, full, onSelect }) {
             ))}
           </div>
         )}
-        <span style={{ fontSize: 12.5, color: losses ? "var(--danger)" : "var(--ink-500)" }}>
-          {losses ? `${losses} of ${rows.length} in loss` : `All ${rows.length} in profit`}
-        </span>
+        {full && (
+          <span style={{ fontSize: 12.5, color: losses ? "var(--danger)" : "var(--ink-500)" }}>
+            {losses ? `${losses} of ${rows.length} in loss` : `All ${rows.length} in profit`}
+          </span>
+        )}
       </div>
+      {!full && (
+        <div style={{ fontSize: 12.5, color: "var(--ink-500)", marginBottom: 8 }}>
+          Profit / loss figures, and the sales, CTC and expenses behind them, are shown to the Chairman only.
+        </div>
+      )}
+      {full && <>
       <div style={{ height: Math.max(180, chartRows.length * 26) }}>
         <ResponsiveContainer>
           <BarChart data={chartRows} layout="vertical" margin={{ left: 10, right: 20 }}>
@@ -453,6 +461,7 @@ function LevelView({ level, label, rows: allRows, full, onSelect }) {
       {rows.length > chartRows.length && (
         <div style={{ fontSize: 12, color: "var(--ink-500)" }}>Chart shows the top {chartRows.length}; the table lists all.</div>
       )}
+      </>}
       <div className="scroll-x" style={{ marginTop: 12 }}>
         <table className="data-table">
           <thead>
@@ -492,7 +501,7 @@ function LevelView({ level, label, rows: allRows, full, onSelect }) {
                 {hierarchy && <td>{teamLabel(r)}</td>}
                 {full && <td>{rupees(r.collection)}{r.income_from_sales ? " *" : ""}</td>}
                 {full && <td>{rupees(r.expenditure)}</td>}
-                <td style={{ fontWeight: 700, color: profitColor(r.profit) }}>{rupees(r.profit)}</td>
+                <td style={{ fontWeight: 700, color: profitColor(r.profit) }}>{full ? rupees(r.profit) : ""}</td>
                 {full && <td>{r.margin_pct != null ? `${r.margin_pct}%` : "—"}</td>}
                 {full && (
                   <>

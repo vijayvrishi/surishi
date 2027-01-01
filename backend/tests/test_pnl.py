@@ -283,7 +283,7 @@ class TestEndpoints:
         assert upload(api, hdr, make_sheet(ROWS)[0]).status_code == 403
 
     @pytest.mark.parametrize("role", ["ceo", "general_manager", "marketing_head"])
-    def test_limited_roles_see_profit_only(self, api, role):
+    def test_limited_roles_see_names_not_figures(self, api, role):
         upload(api, api.add_user("chairman"), make_sheet(ROWS)[0])
         hdr = api.add_user(role)
         r = api.get("/api/pnl", headers=hdr)
@@ -293,10 +293,9 @@ class TestEndpoints:
         assert data["company"] is None
         assert set(data["levels"]) == {"hq", "team", "state", "zone", "employee"}
         indore = next(x for x in data["levels"]["hq"] if x["name"] == "Indore")
-        assert indore["profit"] == 145000
         assert indore["team"] == "Rahul (BM)"
-        # No margin, salary, expense, sales or collection amounts at any level
-        hidden = {"margin_pct", "ctc", "expenses", "sales", "cogs", "expenditure", "collection"}
+        # Profit and everything it is worked out from are the chairman's only
+        hidden = {"profit", "margin_pct", "ctc", "expenses", "sales", "cogs", "expenditure", "collection"}
         for rows in data["levels"].values():
             for row in rows:
                 assert not hidden & set(row), row
@@ -420,7 +419,7 @@ class TestOverheadEndpoints:
         api.put("/api/pnl/overheads", headers=head, json={"month": "2026-09", "admin_ctc": 99999})
         data = api.get("/api/pnl", headers=api.add_user("ceo")).json()
         assert data["company"] is None
-        assert next(x for x in data["levels"]["hq"] if x["name"] == "Indore")["profit"] == 145000
+        assert "profit" not in next(x for x in data["levels"]["hq"] if x["name"] == "Indore")
 
     def test_template_has_overheads_sheet(self, api):
         r = api.get("/api/pnl/template", headers=api.add_user("chairman"))
