@@ -2059,7 +2059,8 @@ def parse_target_sheet(ws, default_month: Optional[str]):
     rows = list(ws.iter_rows(values_only=True))
     head_i = None
     for i, r in enumerate(rows[:20]):
-        if any(target_field(c) == "name" for c in r or ()):
+        fields = [target_field(c) for c in r or ()]
+        if "name" in fields or ("hq" in fields and ("total" in fields or "brand" in fields)):
             head_i = i
             break
     if head_i is None:
@@ -2082,9 +2083,14 @@ def parse_target_sheet(ws, default_month: Optional[str]):
                     vals["brands"][brand] = num
             else:
                 vals[f] = v
-        name = clean_str(vals.get("name"))
-        if not name or name.lower().startswith("total") or is_vacant(name):
+        name, hq = clean_str(vals.get("name")), clean_str(vals.get("hq"))
+        if (name or hq or "").lower().startswith(("total", "grand total", "all india")):
             continue
+        vacant = not name or is_vacant(name)
+        if vacant:
+            if not hq:
+                continue
+            name = "Vacant"  # an HQ-wise target: the HQ's vacant post
         total = to_float(vals.get("total"))
         if total is None and vals["brands"]:
             total = round(sum(vals["brands"].values()), 2)
@@ -2092,7 +2098,7 @@ def parse_target_sheet(ws, default_month: Optional[str]):
         if total is None or not month:
             skipped.append({"row": n, "name": name, "reason": "no month" if not month else "no target figures"})
             continue
-        docs.append({"id": str(uuid.uuid4()), "month": month, "name": name, "hq": clean_str(vals.get("hq")),
+        docs.append({"id": str(uuid.uuid4()), "month": month, "name": name, "hq": hq, "vacant": vacant,
                      "code": clean_str(vals.get("code")), "designation": clean_str(vals.get("designation")),
                      "brands": vals["brands"], "total": round(total, 2)})
     return docs, skipped
@@ -2117,21 +2123,40 @@ def target_for(d: dict, by_name: dict, targets: List[dict]) -> Optional[dict]:
 def apply_uploaded_targets(tdocs: List[dict], targets: List[dict]) -> List[dict]:
     """Uploaded monthly targets replace the territory sheet's target (one
     month's rows at a time). Returns the targets no territory row took."""
+    named = [t for t in targets if not t.get("vacant")]
     by_name = {}
-    for t in targets:
+    for t in named:
         by_name.setdefault(letters_key(t["name"]), []).append(t)
     used = set()
+
+    def put(d, t):
+        used.add(t["id"])
+        d["sheet_target"] = d.get("target")
+        d["target"] = t["total"]
+        d["brand_targets"] = t.get("brands") or {}
+        d["target_uploaded"] = True
+        d["achievement_pct"] = ach_pct(d.get("sales_total"), d["target"])
+
     for d in tdocs:
         if is_vacant(d.get("be_name")):
             continue
-        t = target_for(d, by_name, targets)
+        t = target_for(d, by_name, named)
         if t and t["id"] not in used:
-            used.add(t["id"])
-            d["sheet_target"] = d.get("target")
-            d["target"] = t["total"]
-            d["brand_targets"] = t.get("brands") or {}
-            d["target_uploaded"] = True
-            d["achievement_pct"] = ach_pct(d.get("sales_total"), d["target"])
+            put(d, t)
+    # HQ-wise targets (blank or "Vacant" KAM) go to the HQ's vacant rows, one each:
+    # the exact HQ spelling first, then the same HQ written differently
+    vacant_rows = [d for d in tdocs if is_vacant(d.get("be_name"))]
+    taken = set()
+    for exact in (True, False):
+        for t in targets:
+            if not t.get("vacant") or t["id"] in used:
+                continue
+            d = next((d for d in vacant_rows if id(d) not in taken and (
+                letters_key(d.get("hq")) == letters_key(t.get("hq")) if exact
+                else org_same_hq(d.get("hq"), t.get("hq")))), None)
+            if d:
+                taken.add(id(d))
+                put(d, t)
     return [t for t in targets if t["id"] not in used]
 
 
@@ -2198,9 +2223,12 @@ async def upload_targets(file: UploadFile = File(...), user: dict = Depends(requ
     for m in months:
         tdocs = await db.territory_performance.find({"month": m}, {"_id": 0}).to_list(5000)
         if tdocs:
-            not_on_sheet += [t["name"] for t in apply_uploaded_targets(tdocs, [d for d in docs if d["month"] == m])]
+            not_on_sheet += [f"Vacant ({t['hq']})" if t.get("vacant") else t["name"]
+                             for t in apply_uploaded_targets(tdocs, [d for d in docs if d["month"] == m])]
     brands = sorted({b for d in docs for b in d["brands"]})
-    msg = (f"Targets saved for {len(docs)} employees ({', '.join(months)})"
+    n_vac = sum(1 for d in docs if d.get("vacant"))
+    msg = (f"Targets saved for {len(docs) - n_vac} employees"
+           + (f" and {n_vac} vacant HQ posts" if n_vac else "") + f" ({', '.join(months)})"
            + (f", {len(brands)} brands" if brands else "") + ".")
     return {"message": msg, "inserted_count": len(docs), "months": months, "brands": brands,
             "skipped": skipped, "not_on_performance_sheet": not_on_sheet}
@@ -2351,6 +2379,14 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     emp_rows = []
     for d in tdocs:
         if is_vacant(d.get("be_name")):
+            if d.get("target_uploaded"):  # an HQ-wise target for the vacant post
+                emp_rows.append({"key": f"vacant|{d.get('id')}", "name": "Vacant", "hq": (d.get("hq") or "").strip(),
+                                 "region": d.get("region"), "target": d.get("target"), "sales": d.get("sales_total"),
+                                 "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
+                                 "weeks": [d.get(w) for w in ("w1", "w2", "w3", "w4")], "doj": None,
+                                 "target_uploaded": True, "brand_targets": d.get("brand_targets") or {},
+                                 "sheet_target": d.get("sheet_target"), "vacant": True,
+                                 "prev": None, "change_pct": None})
             continue
         k = employee_key(d)
         prev_val = sum_or_none(value_at_week(p, tweek_idx) for p in prev_emp.get(k, []))
@@ -2366,6 +2402,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     # Targets uploaded for people not (yet) on the month's territory sheet
     for t in target_only.get(month, []):
         emp_rows.append({"key": f"target|{t['id']}", "name": t["name"], "hq": t.get("hq") or "", "region": None,
+                         "vacant": bool(t.get("vacant")),
                          "target": t["total"], "sales": None, "achievement_pct": None,
                          "weeks": [None, None, None, None], "doj": None, "target_uploaded": True,
                          "brand_targets": t.get("brands") or {}, "sheet_target": None, "not_on_sheet": True,
@@ -2422,7 +2459,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
         "managers": await performance_managers(month, tdocs) if month else [],
         "total": {"target": all_target, "sales": all_sales, "achievement_pct": ach_pct(all_sales, all_target),
                   "prev": all_prev, "change_pct": pct_change(all_sales, all_prev),
-                  "hqs": len({letters_key(d.get("hq")) for d in tdocs}), "employees": len(emp_rows),
+                  "hqs": len({letters_key(d.get("hq")) for d in tdocs}), "employees": sum(1 for r in emp_rows if not r.get("vacant")),
                   "vacant": sum(1 for d in tdocs if is_vacant(d.get("be_name")))},
         "region_trend": [{"region": reg, "series": [{"month": m, **by.get(m, {"target": None, "sales": None,
                                                                               "achievement_pct": None})}
