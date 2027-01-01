@@ -1,0 +1,96 @@
+"""Employee targets upload: brand-wise and total monthly targets per employee."""
+import asyncio
+import os
+import sys
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from openpyxl import Workbook
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
+os.environ.setdefault("DB_NAME", "surishi_test")
+os.environ.setdefault("JWT_SECRET", "test-secret-for-pnl-tests-only-0123456789")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import server  # noqa: E402
+from test_org_pnl import api, post_file  # noqa: E402,F401
+
+
+def sheet(rows, title="Targets"):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = title
+    for r in rows:
+        ws.append(r)
+    return wb
+
+
+class TestParse:
+    def test_brands_total_and_blank_total(self):
+        ws = sheet([["Month", "Employee Name", "HQ", "Brand A Target", "Brand B (in Lakhs)", "Region", "Total Target"],
+                    ["2026-12", "Vipin Chaurasia", "Lucknow-1", 2, 3, "UP", 6],
+                    ["Dec 2026", "Shubham Rai", "Varanasi 1", 1.5, 2.5, "UP", None],
+                    ["2026-12", "Nobody", "X", None, None, None, None],
+                    ["Total", None, None, 3.5, 5.5, None, 11]]).active
+        docs, skipped = server.parse_target_sheet(ws, None)
+        assert [d["name"] for d in docs] == ["Vipin Chaurasia", "Shubham Rai"]
+        assert docs[0]["brands"] == {"Brand A": 2, "Brand B": 3} and docs[0]["total"] == 6  # total as given
+        assert docs[1]["total"] == 4.0 and docs[1]["month"] == "2026-12"  # blank total = brands added up
+        assert skipped[0]["name"] == "Nobody"
+
+    def test_month_from_sheet_name(self):
+        ws = sheet([["Employee", "HQ", "Total"], ["Gaurav", "Meerut", 5]], title="Jan 2027").active
+        docs, _ = server.parse_target_sheet(ws, server.parse_sheet_month("Jan 2027"))
+        assert docs[0]["month"] == "2027-01" and docs[0]["total"] == 5
+
+
+class TestEndpoints:
+    def test_upload_replaces_sheet_target_everywhere(self, api):
+        head = api.add_user("chairman")
+        asyncio.run(api.db.territory_performance.insert_many([
+            {"id": "t1", "month": "2026-12", "region": "UP", "hq": "Lucknow-1", "be_name": "Vipin Chaurasia",
+             "target": 9.0, "w1": 1.0, "w2": 2.0, "w3": None, "w4": None, "sales_total": 3.0, "achievement_pct": 33.3},
+        ]))
+        wb = sheet([["Month", "Employee Name", "HQ", "Brand A", "Brand B", "Total Target"],
+                    ["2026-12", "VIPIN CHAURASIA", "Lucknow 1", 2, 4, 6],
+                    ["2026-12", "New Joiner", "Kanpur", 1, 1, None]])
+        r = post_file(api, "/api/performance/targets/upload", head, wb, "targets.xlsx")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["inserted_count"] == 2 and body["brands"] == ["Brand A", "Brand B"]
+        assert body["not_on_performance_sheet"] == ["New Joiner"]
+        e = api.get("/api/performance/overview?month=2026-12", headers=head).json()["employees"]
+        rows = {x["name"]: x for x in e["rows"]}
+        v = rows["Vipin Chaurasia"]
+        assert v["target"] == 6 and v["sheet_target"] == 9.0 and v["achievement_pct"] == 50.0
+        assert v["brand_targets"] == {"Brand A": 2, "Brand B": 4} and v["target_uploaded"]
+        assert rows["New Joiner"]["not_on_sheet"] and rows["New Joiner"]["target"] == 2
+        assert e["total"]["target"] == 8
+        # re-upload replaces the month
+        post_file(api, "/api/performance/targets/upload", head,
+                  sheet([["Month", "Employee Name", "HQ", "Total"], ["2026-12", "Vipin Chaurasia", "Lucknow", 10]]))
+        e = api.get("/api/performance/overview?month=2026-12", headers=head).json()["employees"]
+        assert [x["target"] for x in e["rows"]] == [10]
+
+    def test_targets_alone_show_the_month(self, api):
+        head = api.add_user("chairman")
+        post_file(api, "/api/performance/targets/upload", head,
+                  sheet([["Month", "Employee Name", "HQ", "Total"], ["2027-01", "Gaurav", "Meerut", 5]]))
+        data = api.get("/api/performance/overview", headers=head).json()
+        assert data["month"] == "2027-01" and data["employees"]["rows"][0]["target"] == 5
+
+    @pytest.mark.parametrize("role", ["kam", "general_manager"])
+    def test_only_admins_upload(self, api, role):
+        r = post_file(api, "/api/performance/targets/upload", api.add_user(role),
+                      sheet([["Employee Name", "Total"], ["A", 1]]))
+        assert r.status_code == 403
+
+    def test_template_has_brands(self, api):
+        head = api.add_user("chairman")
+        asyncio.run(api.db.brand_performance.insert_many([{"month": "2026-12", "brand": "Zeta"},
+                                                          {"month": "2026-12", "brand": "Alpha"}]))
+        r = api.get("/api/performance/targets/template", headers=head)
+        from openpyxl import load_workbook
+        ws = load_workbook(BytesIO(r.content)).active
+        assert [c.value for c in ws[1]] == ["Month", "Employee Name", "HQ", "Alpha", "Zeta", "Total Target"]
