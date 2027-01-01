@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ComposedChart, BarChart, Bar, Line, LineChart, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
   Legend, ReferenceLine, LabelList,
@@ -96,6 +96,23 @@ export default function Performance() {
   const [data, setData] = useState(undefined);
   const [tab, setTab] = useState("Company");
   const [showUpload, setShowUpload] = useState(false);
+  const [showTargets, setShowTargets] = useState(false);
+
+  async function downloadTargetsTemplate() {
+    try {
+      const res = await api.get("/performance/targets/template", { responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "employee_targets_template.xlsx";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      toast.error(apiErrorMessage(e));
+    }
+  }
 
   function load(m = month) {
     api.get("/performance/overview", { params: m ? { month: m } : {} })
@@ -115,7 +132,11 @@ export default function Performance() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
         <h1 style={{ margin: 0 }}>Performance</h1>
         {data?.can_upload && (
-          <button className="btn btn-gold btn-sm" onClick={() => setShowUpload(true)}>Upload Performance Sheet</button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn btn-outline btn-sm" onClick={downloadTargetsTemplate}>Targets Template</button>
+            <button className="btn btn-outline btn-sm" onClick={() => setShowTargets(true)}>Upload Targets</button>
+            <button className="btn btn-gold btn-sm" onClick={() => setShowUpload(true)}>Upload Performance Sheet</button>
+          </div>
         )}
       </div>
 
@@ -148,6 +169,15 @@ export default function Performance() {
         </>
       )}
 
+      {showTargets && (
+        <UploadModal
+          endpoint="/performance/targets/upload"
+          title="Upload Employee Targets"
+          hint="Excel (.xlsx) with one row per employee: Month, Employee Name, HQ, a column for each brand's target and Total Target, in ₹ lakhs as on the performance sheets. A blank Total is the brands added up. If there is no Month column, name the sheet by month (e.g. “Jan 2027”). This is each employee's target for the whole month: it replaces the territory sheet's target. Re-uploading a month replaces its targets. Download the template for the columns."
+          onClose={() => setShowTargets(false)}
+          onDone={() => load(month)}
+        />
+      )}
       {showUpload && (
         <UploadModal
           endpoint="/performance/upload"
@@ -391,10 +421,64 @@ function BrandsView({ data, compareLabel }) {
 }
 
 /* ------------------------------ Employees ------------------------------ */
-const SORTS = { achievement: "Achievement %", sales: "Sales", change: "Change", name: "Name" };
+const SORTS = { achievement: "Achievement %", sales: "Sales till date", change: "Change", name: "Name" };
+
+const WEEKS = ["Wk 1", "Wk 2", "Wk 3", "Wk 4"];
+
+function ManagersView({ e, month }) {
+  const [open, setOpen] = useState(null);
+  const managers = e.managers || [];
+  if (managers.length === 0) {
+    return (
+      <Card title={`${monthLabel(month)}: manager-wise`}>
+        <div style={{ color: "var(--ink-500)" }}>
+          No reporting line for this month: it needs this month's Employee Review sheet (and the P&amp;L sheet or organogram).
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <Card title={`${monthLabel(month)}: manager-wise`}
+      note="Each manager's team total from the territory sheet: everyone under them, as in P&L. Click a manager for their team. ₹ lakhs.">
+      <div className="scroll-x">
+        <table className="data-table">
+          <thead>
+            <tr><th>Manager</th><th>Level</th><th>Reports to</th><th>Team</th><th>Target</th>
+              {WEEKS.map((w) => <th key={w}>{w}</th>)}<th>{e.complete ? "Sales (month)" : `Sales till date (to wk ${e.week})`}</th><th>Achieved</th></tr>
+          </thead>
+          <tbody>
+            {managers.map((m) => (
+              <Fragment key={m.name + m.level}>
+                <tr onClick={() => setOpen(open === m.name ? null : m.name)} style={{ cursor: "pointer", background: open === m.name ? "var(--ink-100)" : undefined }}>
+                  <td style={{ fontWeight: 600 }}>{m.name}</td><td style={{ fontSize: 12.5 }}>{m.level}</td>
+                  <td style={{ fontSize: 12.5 }}>{m.reports_to || "—"}</td>
+                  <td>{m.team_size}{m.territories !== m.team_size ? <span style={{ color: "var(--ink-500)", fontSize: 11.5 }}> · {m.territories} on sheet</span> : null}</td>
+                  <td>{num(m.target, 2)}</td>
+                  {m.weeks.map((w, i) => <td key={i}>{num(w, 2)}</td>)}
+                  <td style={{ fontWeight: 600 }}>{num(m.sales, 2)}</td><td><AchBar value={m.achievement_pct} /></td>
+                </tr>
+                {open === m.name && (
+                  <tr><td colSpan={11} style={{ background: "var(--ink-50, #f8fafc)" }}>
+                    <table className="data-table" style={{ margin: 0 }}>
+                      <thead><tr><th>BE / KAM</th><th>HQ</th><th>Target</th><th>Sales</th><th>Achieved</th></tr></thead>
+                      <tbody>{m.members.map((x, i) => (
+                        <tr key={i}><td>{x.name}</td><td>{x.hq}</td><td>{num(x.target, 2)}</td><td>{num(x.sales, 2)}</td><td><AchBar value={x.achievement_pct} /></td></tr>
+                      ))}</tbody>
+                    </table>
+                  </td></tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
 
 function EmployeesView({ data, compareLabel }) {
   const e = data.employees;
+  const [who, setWho] = useState("kam");
   const [query, setQuery] = useState("");
   const [region, setRegion] = useState("");
   const [sort, setSort] = useState("achievement");
@@ -424,7 +508,13 @@ function EmployeesView({ data, compareLabel }) {
         <Tile label="At or above target" value={num(above)} sub={`of ${num(e.rows.length)}`} />
       </div>
 
-      {sel && (
+      <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+        <button className={`chip ${who === "kam" ? "active" : ""}`} onClick={() => setWho("kam")}>BE / KAMs</button>
+        <button className={`chip ${who === "managers" ? "active" : ""}`} onClick={() => setWho("managers")}>Managers (team total)</button>
+      </div>
+      {who === "managers" && <ManagersView e={e} month={data.month} />}
+
+      {who === "kam" && sel && (
         <Card title={`${sel.name} · ${sel.hq}`} note={`${sel.region}. ₹ lakhs: bars are sales, dashed line is target.`}
           right={<button className="btn btn-outline btn-sm" onClick={() => setSelected(null)}>Close</button>}>
           <div style={{ height: 240 }}>
@@ -443,6 +533,32 @@ function EmployeesView({ data, compareLabel }) {
             </ResponsiveContainer>
           </div>
           <div style={{ fontSize: 12, color: "var(--ink-500)" }}>Numbers above the bars: % of target achieved.</div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", margin: "10px 0 4px" }}>
+            {WEEKS.map((w, i) => (
+              <div key={w} className="chip" style={{ cursor: "default" }}>{monthLabel(data.month)} {w}: <b style={{ marginLeft: 4 }}>{num(sel.weeks?.[i], 2)}</b></div>
+            ))}
+            <div className="chip" style={{ cursor: "default" }}>Month to date: <b style={{ marginLeft: 4 }}>{num(sel.sales, 2)}</b></div>
+          </div>
+          {sel.target_uploaded && (
+            <div style={{ marginTop: 10 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+                {monthLabel(data.month)} target: {num(sel.target, 2)} (uploaded)
+                {sel.sheet_target != null && sel.sheet_target !== sel.target && (
+                  <span style={{ fontWeight: 400, color: "var(--ink-500)" }}> · performance sheet said {num(sel.sheet_target, 2)}</span>
+                )}
+              </div>
+              {Object.keys(sel.brand_targets || {}).length > 0 && (
+                <table className="data-table">
+                  <thead><tr><th>Brand</th><th>Target for the month</th><th>Share</th></tr></thead>
+                  <tbody>
+                    {Object.entries(sel.brand_targets).sort((a, z) => z[1] - a[1]).map(([b, v]) => (
+                      <tr key={b}><td>{b}</td><td>{num(v, 2)}</td><td>{sel.target ? pct((v / sel.target) * 100) : "—"}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
           <TableToggle>
             <table className="data-table">
               <thead><tr><th>Month</th><th>Target</th><th>Sales</th><th>Achieved</th></tr></thead>
@@ -452,7 +568,7 @@ function EmployeesView({ data, compareLabel }) {
         </Card>
       )}
 
-      <Card title={`${monthLabel(data.month)}: employee-wise`} note="Click an employee to see their month-on-month progress. Sales and target in ₹ lakhs.">
+      {who === "kam" && <Card title={`${monthLabel(data.month)}: employee-wise`} note={`Sales week by week from the performance sheet, and the month's sales till date${e.complete ? "" : ` (weeks 1 to ${e.week} so far)`}. ● = target uploaded for the whole month. Click an employee for their brand-wise target and month-on-month progress. ₹ lakhs.`}>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
           <input className="input" style={{ maxWidth: 240 }} placeholder="Search name, HQ or region" value={query} onChange={(ev) => setQuery(ev.target.value)} />
           <select className="select" style={{ maxWidth: 220 }} value={region} onChange={(ev) => setRegion(ev.target.value)}>
@@ -466,21 +582,25 @@ function EmployeesView({ data, compareLabel }) {
         <div className="scroll-x">
           <table className="data-table">
             <thead>
-              <tr><th>BE / KAM</th><th>HQ</th><th>Region</th><th>Target</th><th>Sales</th><th>Achieved</th>{data.prev_month && <><th>{monthLabel(data.prev_month)}{e.complete ? "" : " (same wk)"}</th><th>Change</th></>}</tr>
+              <tr><th>BE / KAM</th><th>HQ</th><th>Region</th><th>Target</th>{WEEKS.map((w) => <th key={w}>{w}</th>)}<th>{e.complete ? "Sales (month)" : `Sales till date (to wk ${e.week})`}</th><th>Achieved</th>{data.prev_month && <><th>{monthLabel(data.prev_month)}{e.complete ? "" : " (same wk)"}</th><th>Change</th></>}</tr>
             </thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.key + r.hq} onClick={() => setSelected(r.key)} style={{ cursor: "pointer", background: r.key === selected ? "var(--ink-100)" : undefined }}>
-                  <td style={{ fontWeight: 600 }}>{r.name}</td><td>{r.hq}</td><td style={{ fontSize: 12.5 }}>{r.region}</td>
-                  <td>{num(r.target, 2)}</td><td>{num(r.sales, 2)}</td><td><AchBar value={r.achievement_pct} /></td>
+                  <td style={{ fontWeight: 600 }}>{r.name}{r.not_on_sheet ? <div style={{ fontSize: 11, color: "var(--ink-500)", fontWeight: 400 }}>target only, not on the sales sheet</div> : null}</td><td>{r.hq}</td><td style={{ fontSize: 12.5 }}>{r.region}</td>
+                  <td title={r.target_uploaded ? "Uploaded monthly target" : "Target from the performance sheet"}>
+                    {num(r.target, 2)}{r.target_uploaded ? <span style={{ color: "var(--gold-600, #b7791f)", fontSize: 11 }}> ●</span> : null}
+                  </td>
+                  {(r.weeks || [null, null, null, null]).map((w, i) => <td key={i} style={{ color: w == null ? "var(--ink-400)" : undefined }}>{num(w, 2)}</td>)}
+                  <td style={{ fontWeight: 600 }}>{num(r.sales, 2)}</td><td><AchBar value={r.achievement_pct} /></td>
                   {data.prev_month && <><td>{num(r.prev, 2)}</td><td><Change value={r.change_pct} /></td></>}
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={8} style={{ color: "var(--ink-500)" }}>No one matches.</td></tr>}
+              {rows.length === 0 && <tr><td colSpan={12} style={{ color: "var(--ink-500)" }}>No one matches.</td></tr>}
             </tbody>
           </table>
         </div>
-      </Card>
+      </Card>}
     </>
   );
 }

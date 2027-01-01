@@ -1970,6 +1970,234 @@ async def performance_growth(user: dict = Depends(require_feature("performance")
     return await compute_brand_growth()
 
 
+async def performance_managers(month: str, tdocs: List[dict]) -> List[dict]:
+    """Each manager's team sales from the territory sheet: the target, weekly
+    sales and month-to-date sales of everyone under them (reporting line as
+    in P&L), each territory row counted once."""
+    if not tdocs:
+        return []
+    teams = await team_rollups(month)
+    if not teams:
+        return []
+    reviews = {review_key(r): r for r in await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)}
+    idx = territory_index(tdocs)
+    out = []
+    for key, t in teams.items():
+        docs = {}
+        for k in [key] + [j.get("review_key") for j in t.get("team") or []]:
+            r = reviews.get(k)
+            d = match_territory(r, idx) if r else None
+            if d:
+                docs[d["id"]] = d
+        docs = list(docs.values())
+        target = sum_or_none(d.get("target") for d in docs)
+        sales = sum_or_none(d.get("sales_total") for d in docs)
+        out.append({"name": t["name"], "level": t.get("level"), "reports_to": t.get("reports_to"),
+                    "team_size": t.get("team_size"), "territories": len(docs),
+                    "target": round(target, 2) if target is not None else None,
+                    "sales": round(sales, 2) if sales is not None else None,
+                    "weeks": [sum_or_none(d.get(w) for d in docs) for w in ("w1", "w2", "w3", "w4")],
+                    "achievement_pct": ach_pct(sales, target),
+                    "members": sorted([{"name": (d.get("be_name") or "").strip(), "hq": d.get("hq"),
+                                        "target": d.get("target"), "sales": d.get("sales_total"),
+                                        "achievement_pct": ach_pct(d.get("sales_total"), d.get("target"))}
+                                       for d in docs], key=lambda m: -(m["sales"] or 0))})
+    order = list(ORG_LEVEL_LABELS.values())[::-1]
+    out.sort(key=lambda m: (order.index(m["level"]) if m["level"] in order else 99, -(m["sales"] or 0)))
+    return out
+
+
+
+# ------------------- Employee targets (brand-wise and total, for the month) -------------------
+TARGET_SKIP_WORDS = ("s no", "s.no", "sno", "sr", "sl", "region", "zone", "state", "doj", "joining", "remark",
+                     "abm", "bm", "agm", "gm", "manager", "mobile", "phone", "email")
+
+
+def target_field(header) -> Optional[str]:
+    """What a column of the employee targets sheet holds: month, name, hq,
+    code, designation, total, a brand, or None (left out)."""
+    h = re.sub(r"\s+", " ", str(header or "")).strip().lower()
+    if not h:
+        return None
+    if h == "month" or h.startswith("month "):
+        return "month"
+    if any(w in h for w in ("employee name", "be name", "kam name", "name of")) or h in ("name", "employee", "be", "kam", "be / kam", "be/kam"):
+        return "name"
+    if h in ("hq", "h.q.", "h q", "headquarter", "headquarters", "territory", "hq name", "name of hq"):
+        return "hq"
+    if "code" in h:
+        return "code"
+    if "designation" in h:
+        return "designation"
+    if "total" in h or h in ("target", "monthly target", "month target"):
+        return "total"
+    if any(h == w or h.startswith(w + " ") or h.startswith(w + ".") for w in TARGET_SKIP_WORDS):
+        return None
+    return "brand"
+
+
+def target_brand_name(header) -> str:
+    """"Brand X Target", "Target - Brand X" -> "Brand X"."""
+    t = re.sub(r"\s+", " ", str(header)).strip()
+    t = re.sub(r"(?i)\b(target|tgt)\b", "", t)
+    t = re.sub(r"(?i)\(\s*(rs|inr|₹)?\.?\s*(in\s*)?(lakhs?|lacs?|l)?\s*\)", "", t)
+    return re.sub(r"^[\s:\-–]+|[\s:\-–]+$", "", t).strip() or str(header).strip()
+
+
+def parse_target_sheet(ws, default_month: Optional[str]):
+    """Rows of an employee targets sheet -> (docs, skipped). One row per
+    employee: name and HQ, one column per brand and a total; a blank total is
+    the brands added up. Rows with no name or no figures are skipped."""
+    rows = list(ws.iter_rows(values_only=True))
+    head_i = None
+    for i, r in enumerate(rows[:20]):
+        if any(target_field(c) == "name" for c in r or ()):
+            head_i = i
+            break
+    if head_i is None:
+        return [], []
+    cols = {}
+    for j, c in enumerate(rows[head_i]):
+        f = target_field(c)
+        if f == "brand":
+            cols[j] = ("brand", target_brand_name(c))
+        elif f and f not in [v[0] for v in cols.values() if v[0] != "brand"]:
+            cols[j] = (f, None)
+    docs, skipped = [], []
+    for n, r in enumerate(rows[head_i + 1:], start=head_i + 2):
+        vals = {"brands": {}}
+        for j, (f, brand) in cols.items():
+            v = r[j] if j < len(r) else None
+            if f == "brand":
+                num = to_float(v)
+                if num is not None:
+                    vals["brands"][brand] = num
+            else:
+                vals[f] = v
+        name = clean_str(vals.get("name"))
+        if not name or name.lower().startswith("total") or is_vacant(name):
+            continue
+        total = to_float(vals.get("total"))
+        if total is None and vals["brands"]:
+            total = round(sum(vals["brands"].values()), 2)
+        month = pnl_row_month(vals.get("month"), default_month)
+        if total is None or not month:
+            skipped.append({"row": n, "name": name, "reason": "no month" if not month else "no target figures"})
+            continue
+        docs.append({"id": str(uuid.uuid4()), "month": month, "name": name, "hq": clean_str(vals.get("hq")),
+                     "code": clean_str(vals.get("code")), "designation": clean_str(vals.get("designation")),
+                     "brands": vals["brands"], "total": round(total, 2)})
+    return docs, skipped
+
+
+def target_for(d: dict, by_name: dict, targets: List[dict]) -> Optional[dict]:
+    """The uploaded target of a territory-sheet row: same name (and HQ when two
+    share a name), else a close name at the same HQ."""
+    cands = by_name.get(letters_key(d.get("be_name"))) or []
+    if len(cands) == 1:
+        return cands[0]
+    same = [t for t in cands if org_same_hq(t.get("hq"), d.get("hq"))]
+    if len(same) == 1:
+        return same[0]
+    if cands:
+        return None
+    near = [t for t in targets if org_same_hq(t.get("hq"), d.get("hq"))
+            and org_name_score(t["name"], d.get("be_name")) >= 2]
+    return near[0] if len(near) == 1 else None
+
+
+def apply_uploaded_targets(tdocs: List[dict], targets: List[dict]) -> List[dict]:
+    """Uploaded monthly targets replace the territory sheet's target (one
+    month's rows at a time). Returns the targets no territory row took."""
+    by_name = {}
+    for t in targets:
+        by_name.setdefault(letters_key(t["name"]), []).append(t)
+    used = set()
+    for d in tdocs:
+        if is_vacant(d.get("be_name")):
+            continue
+        t = target_for(d, by_name, targets)
+        if t and t["id"] not in used:
+            used.add(t["id"])
+            d["sheet_target"] = d.get("target")
+            d["target"] = t["total"]
+            d["brand_targets"] = t.get("brands") or {}
+            d["target_uploaded"] = True
+            d["achievement_pct"] = ach_pct(d.get("sales_total"), d["target"])
+    return [t for t in targets if t["id"] not in used]
+
+
+async def targets_by_month(months: Optional[List[str]] = None) -> dict:
+    q = {"month": {"$in": months}} if months else {}
+    out = {}
+    for t in await db.employee_targets.find(q, {"_id": 0}).to_list(20000):
+        out.setdefault(t["month"], []).append(t)
+    return out
+
+
+@api_router.get("/performance/targets/template")
+async def targets_template(user: dict = Depends(require_admin)):
+    """Blank employee targets sheet: Month, Employee, HQ, a column per brand
+    (the latest Brand Performance month's brands) and Total Target."""
+    from openpyxl import Workbook
+    from fastapi.responses import Response
+    months = sorted(await db.brand_performance.distinct("month"))
+    brands = []
+    if months:
+        docs = await db.brand_performance.find({"month": months[-1]}, {"_id": 0, "brand": 1}).to_list(500)
+        brands = sorted({(d.get("brand") or "").strip() for d in docs if (d.get("brand") or "").strip()})
+    brands = brands or ["Brand 1", "Brand 2", "Brand 3"]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Targets"
+    ws.append(["Month", "Employee Name", "HQ"] + brands + ["Total Target"])
+    m = utc_today().strftime("%Y-%m")
+    ws.append([m, "Employee name", "Indore"] + [None] * len(brands) + [None])
+    ws.column_dimensions["B"].width = 24
+    buf = BytesIO()
+    wb.save(buf)
+    return Response(content=buf.getvalue(),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="employee_targets_template.xlsx"'})
+
+
+@api_router.post("/performance/targets/upload")
+async def upload_targets(file: UploadFile = File(...), user: dict = Depends(require_admin)):
+    """Brand-wise and total target of each employee for a month (₹ lakhs, as
+    on the performance sheets). Re-uploading a month replaces its targets."""
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Only .xlsx Excel files are supported")
+    try:
+        wb = load_workbook(filename=BytesIO(await file.read()), data_only=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read the Excel file. Please check the format.")
+    docs, skipped = [], []
+    for sn in wb.sheetnames:
+        d, sk = parse_target_sheet(wb[sn], parse_sheet_month(sn) or parse_sheet_month(file.filename))
+        docs += d
+        skipped += sk
+    if not docs:
+        raise HTTPException(status_code=400, detail="No targets found. The sheet needs an Employee Name column, "
+                                                    "brand columns and/or a Total Target column, and a Month "
+                                                    "column (or the month in the sheet name).")
+    months = sorted({d["month"] for d in docs})
+    now = datetime.now(timezone.utc).isoformat()
+    for m in months:
+        await db.employee_targets.delete_many({"month": m})
+        await db.employee_targets.insert_many([{**d, "uploaded_at": now, "uploaded_by": user.get("name")}
+                                               for d in docs if d["month"] == m])
+    not_on_sheet = []
+    for m in months:
+        tdocs = await db.territory_performance.find({"month": m}, {"_id": 0}).to_list(5000)
+        if tdocs:
+            not_on_sheet += [t["name"] for t in apply_uploaded_targets(tdocs, [d for d in docs if d["month"] == m])]
+    brands = sorted({b for d in docs for b in d["brands"]})
+    msg = (f"Targets saved for {len(docs)} employees ({', '.join(months)})"
+           + (f", {len(brands)} brands" if brands else "") + ".")
+    return {"message": msg, "inserted_count": len(docs), "months": months, "brands": brands,
+            "skipped": skipped, "not_on_performance_sheet": not_on_sheet}
+
+
 @api_router.get("/performance/overview")
 async def performance_overview(month: Optional[str] = None, user: dict = Depends(require_feature("performance"))):
     """Everything the Performance page shows, for one month and month on month:
@@ -1981,7 +2209,13 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     brands = await db.brand_performance.find({}, {"_id": 0}).to_list(5000)
     terr = await db.territory_performance.find({}, {"_id": 0}).to_list(20000)
     mgmt = {d["month"]: d.get("metrics") or {} for d in await db.management_dashboard.find({}, {"_id": 0}).to_list(500)}
-    months = sorted({d["month"] for d in brands} | {d["month"] for d in terr} | set(mgmt))
+    # Uploaded monthly targets replace the territory sheet's; a month with only
+    # targets so far (uploaded at the start of the month) still shows
+    targets = await targets_by_month()
+    target_only = {}
+    for m, ts in targets.items():
+        target_only[m] = apply_uploaded_targets([d for d in terr if d["month"] == m], ts)
+    months = sorted({d["month"] for d in brands} | {d["month"] for d in terr} | set(mgmt) | set(targets))
     if not months:
         return {"months": [], "month": None}
     month = month if month in months else months[-1]
@@ -2116,8 +2350,18 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
             "key": k, "name": (d.get("be_name") or "").strip(), "hq": (d.get("hq") or "").strip(),
             "region": d.get("region"), "target": d.get("target"), "sales": d.get("sales_total"),
             "achievement_pct": ach_pct(d.get("sales_total"), d.get("target")),
+            "weeks": [d.get(w) for w in ("w1", "w2", "w3", "w4")], "doj": d.get("doj"),
+            "target_uploaded": bool(d.get("target_uploaded")), "brand_targets": d.get("brand_targets") or {},
+            "sheet_target": d.get("sheet_target"),
             "prev": prev_val, "change_pct": pct_change(d.get("sales_total"), prev_val),
         })
+    # Targets uploaded for people not (yet) on the month's territory sheet
+    for t in target_only.get(month, []):
+        emp_rows.append({"key": f"target|{t['id']}", "name": t["name"], "hq": t.get("hq") or "", "region": None,
+                         "target": t["total"], "sales": None, "achievement_pct": None,
+                         "weeks": [None, None, None, None], "doj": None, "target_uploaded": True,
+                         "brand_targets": t.get("brands") or {}, "sheet_target": None, "not_on_sheet": True,
+                         "prev": None, "change_pct": None})
     emp_rows.sort(key=lambda r: (r["achievement_pct"] is None, -(r["achievement_pct"] or 0)))
     emp_keys = {r["key"] for r in emp_rows}
     emp_trend = {}
@@ -2156,6 +2400,8 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     regions = region_rows(tdocs, prev_t, tweek_idx)
     regions.sort(key=lambda r: -(r["sales"] or 0))
     all_target, all_sales = sum_or_none(r["target"] for r in regions), sum_or_none(r["sales"] for r in regions)
+    if target_only.get(month):
+        all_target = round((all_target or 0) + sum(t["total"] for t in target_only[month]), 2)
     all_prev = sum_or_none(r["prev"] for r in regions) if prev_month else None
     region_trend = {}
     for m in months:
@@ -2165,6 +2411,7 @@ async def performance_overview(month: Optional[str] = None, user: dict = Depends
     employees_out = {
         "week": None if tweek is None else tweek + 1, "complete": tweek is None or tweek >= 3,
         "rows": emp_rows, "trend": employees_trend, "regions": regions,
+        "managers": await performance_managers(month, tdocs) if month else [],
         "total": {"target": all_target, "sales": all_sales, "achievement_pct": ach_pct(all_sales, all_target),
                   "prev": all_prev, "change_pct": pct_change(all_sales, all_prev),
                   "hqs": len({letters_key(d.get("hq")) for d in tdocs}), "employees": len(emp_rows),
@@ -3880,6 +4127,7 @@ async def review_rows(month: Optional[str], rules: Optional[dict] = None) -> Lis
     rules = rules or await get_review_rules()
     docs = await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)
     terr = await db.territory_performance.find({"month": month}, {"_id": 0}).to_list(5000)
+    apply_uploaded_targets(terr, (await targets_by_month([month])).get(month, []))
     week = current_week(terr)
     idx = territory_index(terr)
     notes = await meeting_notes_for_month(month)

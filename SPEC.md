@@ -356,6 +356,24 @@ With an organogram, the Employee tab rolls figures up along it:
   ("Meerut 1", "Meerut 2" vs "MEERUT"; "Vadodra" vs "VADODARA") share the
   P&L sheet's one figure.
 
+**Performance > Employees.** Each BE / KAM's sales week by week (Wk 1-4)
+from the performance (territory) sheet and the month's sales till date,
+against target. A "Managers (team total)" view adds up each manager's team
+from the same sheet (reporting line as in P&L; each territory row once), with
+the team list on click; it needs that month's Employee Review sheet.
+
+**Employee targets.** Admins upload each employee's target for the month
+from the Performance page ("Upload Targets", `POST /api/performance/targets/upload`;
+template at `GET /api/performance/targets/template` with the latest month's
+brands as columns): Month, Employee Name, HQ, a column per brand and Total
+Target, in ₹ lakhs; a blank total is the brands added up; re-uploading a month
+replaces it (collection `employee_targets`). The uploaded total replaces the
+territory sheet's target for that employee and month: Employees tab (marked ●,
+brand-wise split in the employee's detail), manager team totals, the All
+India target and the Employee Review achievement %. People with a target but
+not yet on the sales sheet are listed with their target, and a month with only
+targets uploaded so far shows.
+
 **Across the app.** The same team figures are used wherever a manager's
 sales and cost appear: in Employee Review (the "sales below CTC + expenses"
 check and the sales-vs-cost score use the team's sales against the team's
