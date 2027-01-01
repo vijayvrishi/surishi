@@ -1976,10 +1976,17 @@ async def performance_managers(month: str, tdocs: List[dict]) -> List[dict]:
     in P&L), each territory row counted once."""
     if not tdocs:
         return []
-    teams = await team_rollups(month)
+    # Reporting line from this month's Employee Review sheet, else the latest before it
+    line_month = month
+    if not await db.employee_reviews.count_documents({"month": month}):
+        earlier = sorted(m for m in await db.employee_reviews.distinct("month") if m < month)
+        if not earlier:
+            return []
+        line_month = earlier[-1]
+    teams = await team_rollups(line_month)
     if not teams:
         return []
-    reviews = {review_key(r): r for r in await db.employee_reviews.find({"month": month}, {"_id": 0}).to_list(5000)}
+    reviews = {review_key(r): r for r in await db.employee_reviews.find({"month": line_month}, {"_id": 0}).to_list(5000)}
     idx = territory_index(tdocs)
     out = []
     for key, t in teams.items():
@@ -1993,6 +2000,7 @@ async def performance_managers(month: str, tdocs: List[dict]) -> List[dict]:
         target = sum_or_none(d.get("target") for d in docs)
         sales = sum_or_none(d.get("sales_total") for d in docs)
         out.append({"name": t["name"], "level": t.get("level"), "reports_to": t.get("reports_to"),
+                    "line_month": line_month,
                     "team_size": t.get("team_size"), "territories": len(docs),
                     "target": round(target, 2) if target is not None else None,
                     "sales": round(sales, 2) if sales is not None else None,
@@ -4093,10 +4101,32 @@ def match_territory(e: dict, idx: dict) -> Optional[dict]:
     if len(cands) == 1:
         return cands[0]
     hq = letters_key(e.get("hq"))
-    if not cands or not hq:
-        return None
-    same = [d for d in cands if letters_key(d.get("hq"))[:5] == hq[:5]]
-    return same[0] if len(same) == 1 else None
+    if cands:
+        if not hq:
+            return None
+        same = [d for d in cands if letters_key(d.get("hq"))[:5] == hq[:5]]
+        return same[0] if len(same) == 1 else None
+    # The territory sheet often has a short name ("Amit", "SUNIL YADAV") where
+    # the review sheet has the full one ("AMIT KUMAR MISHRA"): same HQ and a
+    # matching name, else a clearly matching full name anywhere
+    docs = [d for ds in idx.values() for d in ds]
+
+    def same_hq(d):
+        dh = letters_key(d.get("hq"))
+        return bool(hq and dh) and (dh[:5] == hq[:5] or org_same_hq(d.get("hq"), e.get("hq")))
+
+    scored = [(org_name_score(d.get("be_name") or "", e.get("name")), d) for d in docs if same_hq(d)]
+    scored = [x for x in scored if x[0] >= 1]
+    if scored:
+        best = max(sc for sc, _ in scored)
+        top = [d for sc, d in scored if sc == best]
+        if len(top) > 1:  # "Sangi" and "Sangli" both look like SANGLI: the exact spelling wins
+            top = [d for d in top if letters_key(d.get("hq")) == hq] or top
+        if len(top) == 1:
+            return top[0]
+    anywhere = [d for d in docs if org_name_score(d.get("be_name") or "", e.get("name")) >= 2
+                and len(letters_key(d.get("be_name"))) > 6]
+    return anywhere[0] if len(anywhere) == 1 else None
 
 
 async def team_rollups(month: str) -> dict:
