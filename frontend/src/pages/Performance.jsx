@@ -423,7 +423,7 @@ function BrandsView({ data, compareLabel }) {
 /* ------------------------------ Employees ------------------------------ */
 const SORTS = { achievement: "Achievement %", sales: "Sales till date", change: "Change", name: "Name" };
 
-const WEEKS = ["Wk 1", "Wk 2", "Wk 3", "Wk 4"];
+const WEEKS = ["Till wk 1", "Till wk 2", "Till wk 3", "Till wk 4"];
 
 function ManagersView({ e, month }) {
   const [open, setOpen] = useState(null);
@@ -439,7 +439,7 @@ function ManagersView({ e, month }) {
   }
   return (
     <Card title={`${monthLabel(month)}: manager-wise`}
-      note="Each manager's team total from the territory sheet: everyone under them, as in P&L. Click a manager for their team. ₹ lakhs.">
+      note={`Each manager's team total from the territory sheet: everyone under them, as in P&L${managers[0].line_month !== month ? ` (reporting line from ${monthLabel(managers[0].line_month)}'s Employee Review sheet, the latest uploaded)` : ""}. Sales are till each week (running total). Click a manager for their team. ₹ lakhs.`}>
       <div className="scroll-x">
         <table className="data-table">
           <thead>
@@ -568,7 +568,7 @@ function EmployeesView({ data, compareLabel }) {
         </Card>
       )}
 
-      {who === "kam" && <Card title={`${monthLabel(data.month)}: employee-wise`} note={`Sales week by week from the performance sheet, and the month's sales till date${e.complete ? "" : ` (weeks 1 to ${e.week} so far)`}. ● = target uploaded for the whole month. Click an employee for their brand-wise target and month-on-month progress. ₹ lakhs.`}>
+      {who === "kam" && <Card title={`${monthLabel(data.month)}: employee-wise`} note={`Sales till each week (running total, as on the performance sheet) and the month's sales till date${e.complete ? "" : ` (weeks 1 to ${e.week} so far)`}. ● = target uploaded for the whole month. Click an employee for their brand-wise target and month-on-month progress. ₹ lakhs.`}>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
           <input className="input" style={{ maxWidth: 240 }} placeholder="Search name, HQ or region" value={query} onChange={(ev) => setQuery(ev.target.value)} />
           <select className="select" style={{ maxWidth: 220 }} value={region} onChange={(ev) => setRegion(ev.target.value)}>

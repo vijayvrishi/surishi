@@ -457,3 +457,17 @@ class TestPerformanceEmployeeSales:
         assert m["Vicky Kapoor"]["weeks"][:2] == [3.5, 3.5] and m["Vicky Kapoor"]["territories"] == 3
         assert m["Indresh Pandey"]["sales"] == 2.0  # only Shubham under him on the sheet
         assert e["managers"][0]["level"] == "General Manager" or e["managers"][0]["name"] == "Vicky Kapoor"
+
+
+class TestTerritoryShortNames:
+    def test_short_territory_name_matches_full_review_name_at_same_hq(self):
+        docs = [{"id": "a", "be_name": "Amit", "hq": "Ayodhya"}, {"id": "b", "be_name": "Amit", "hq": "Kanpur 2"},
+                {"id": "c", "be_name": "SUNIL YADAV", "hq": "Pryagraj"}, {"id": "d", "be_name": "Abhgyan", "hq": "Darbhanga"},
+                {"id": "e", "be_name": "Sandeep", "hq": "Sangi"}, {"id": "f", "be_name": "Sandeep", "hq": "Sangli"}]
+        idx = server.territory_index(docs)
+        m = lambda n, h: (server.match_territory({"name": n, "hq": h}, idx) or {}).get("id")
+        assert m("AMIT KUMAR MISHRA", "AYODHYA") == "a"
+        assert m("SUNIL KUMAR YADAV", "PRAYAGRAJ") == "c"
+        assert m("KUMAR ABHIGYAN", "DARBHANGA") == "d"
+        assert m("SANDEEP MADAN KARAJGAR", "SANGLI") == "f"
+        assert m("RAVI", "INDORE") is None
