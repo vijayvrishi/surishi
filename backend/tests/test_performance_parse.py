@@ -296,3 +296,17 @@ def test_only_admins_may_upload(api):
     h = api.add_user("kam")
     r = api.post("/api/performance/upload", headers=h, files={"file": ("t.xlsx", TERRITORY)})
     assert r.status_code == 403
+
+
+class TestSheetMonthYear:
+    def test_year_from_file_name_or_last_year(self, monkeypatch):
+        import datetime as dt
+        monkeypatch.setattr(server, "utc_today", lambda: dt.date(2027, 1, 2))
+        f = server.sheet_month_with_year
+        assert f("Brand Performance -Dec", "Brand_performance_Dec_2026.xlsx") == "2026-12"
+        assert f("Brand Performance-March", "Brand_performance_Dec_2026.xlsx") == "2026-03"
+        assert f("Territory Performance-April 26", "x.xlsx") == "2026-04"
+        assert f("Managemnent dashboard -Dec", "dashboard.xlsx") == "2026-12"  # no year anywhere: last year's Dec
+        assert f("Jan", "dashboard.xlsx") == "2027-01"
+        assert f("Sheet1", "Brand_performance_Dec_2026.xlsx") == "2026-12"
+        assert f("Sheet1", "book.xlsx") is None

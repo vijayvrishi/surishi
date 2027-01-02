@@ -1332,11 +1332,39 @@ def sheet_date_month(ws) -> Optional[str]:
     return max(counts, key=counts.get) if counts else None
 
 
+def name_has_year(text: str) -> bool:
+    t = re.sub(r"[_\-.]", " ", text or "")
+    return bool(re.search(r"20\d{2}", t) or re.search(r"\b\d{2}\b", t))
+
+
+def sheet_month_with_year(sheet_name: str, filename: str) -> Optional[str]:
+    """A sheet's month. A sheet name without a year ("Brand Performance -Dec")
+    takes the file name's year ("Brand_performance_Dec_2026.xlsx"); with no
+    year anywhere, a month after the current one is last year's."""
+    fname = re.sub(r"[_\-.]", " ", filename or "")
+    m = parse_sheet_month(sheet_name or "")
+    if m and name_has_year(sheet_name):
+        return m
+    f = parse_sheet_month(fname) if name_has_year(fname) else None
+    if m:
+        if f:
+            return f"{f[:4]}-{m[5:]}"
+        today = utc_today().strftime("%Y-%m")
+        return m if m <= today else f"{int(m[:4]) - 1}-{m[5:]}"
+    if f:
+        return f
+    m = parse_sheet_month(fname)
+    if m:
+        today = utc_today().strftime("%Y-%m")
+        return m if m <= today else f"{int(m[:4]) - 1}-{m[5:]}"
+    return None
+
+
 def resolve_sheet_month(ws, sheet_name: str, filename: str) -> Optional[str]:
     dated = sheet_date_month(ws)
     if dated:
         return dated
-    base = parse_sheet_month(sheet_name) or parse_sheet_month(filename or "")
+    base = sheet_month_with_year(sheet_name, filename)
     title_month = sheet_title_month(ws)
     if title_month is None:
         return base
